@@ -5,7 +5,7 @@ using Network;
 
 public class MasterSwitch : IDisposable
 {
-    private static readonly string PeerId = Guid.NewGuid().ToString();
+    private readonly string _peerId = Guid.NewGuid().ToString();
 
     private readonly BehaviorSubject<bool> _master = new(true);
     private readonly CompositeDisposable _d = new();
@@ -20,7 +20,7 @@ public class MasterSwitch : IDisposable
         _d.Add(net.Stream<SetMaster>()
             .Subscribe(setMaster =>
             {
-                var newMaster = setMaster.Peer == PeerId;
+                var newMaster = setMaster.Peer == _peerId;
                 if (newMaster != IsMaster) _master.OnNext(newMaster);
             }));
         
@@ -29,7 +29,7 @@ public class MasterSwitch : IDisposable
         
         _d.Add(_master.DistinctUntilChanged()
             .Where(isMaster => isMaster)
-            .Subscribe(_ => net.SendAll(new SetMaster(PeerId))));
+            .Subscribe(_ => net.SendAll(new SetMaster(_peerId))));
         
         _d.Add(sim.Stream("K:TOGGLE_LAUNCH_BAR_SWITCH", string.Empty)
             .Do(_ => Log.Information("Launch bar toggle detected"))

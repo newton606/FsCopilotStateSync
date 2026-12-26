@@ -235,12 +235,68 @@ public class SimClient : ISimClient, IDisposable
         }
     }
 
+    public void LoadFlightPlan(string filePath)
+    {
+        if (string.IsNullOrWhiteSpace(filePath)) return;
+        _producer.Post(sim => sim.FlightPlanLoad(filePath));
+    }
+
     public void Execute(string expression)
     {
         if (string.IsNullOrWhiteSpace(expression)) return;
         _producer.Post(sim => sim.SetClientData(_exeDefId, _exeDefId, SIMCONNECT_CLIENT_DATA_SET_FLAG.DEFAULT, 0,
             new StrMsg { Msg = expression }));
     }
+
+    public void TransmitAxis(string eventName, int value16k)
+    {
+        var eventId = _defs.GetOrAdd($"PRODUCER_AXIS:{eventName}", _ =>
+        {
+            var nextId = (DEF)Interlocked.Increment(ref _defId);
+            _producer.Configure(sim => sim.MapClientEventToSimEvent((EVT)nextId, eventName), _ => { });
+            return nextId;
+        });
+
+        var clamped = Math.Clamp(value16k, -16383, 16383);
+        _producer.Post(sim => sim.TransmitClientEvent(
+            SimConnect.SIMCONNECT_OBJECT_ID_USER,
+            (EVT)eventId,
+            unchecked((uint)clamped),
+            (GRP)SimConnect.SIMCONNECT_GROUP_PRIORITY_STANDARD,
+            SIMCONNECT_EVENT_FLAG.GROUPID_IS_PRIORITY));
+    }
+
+    public IObservable<int> StreamMaskedAxis(string eventName) =>
+        (IObservable<int>)_streams.GetOrAdd($"MaskedAxis_{eventName}", _ => Observable.Create<int>(observer =>
+        {
+            var eventId = (DEF)Interlocked.Increment(ref _defId);
+            var groupId = (DEF)GRP.MASKED_AXIS;
+
+            var sub = _consumer.SimEventData.ObserveOn(TaskPoolScheduler.Default).Subscribe(e =>
+                {
+                    if ((DEF)e.uGroupID != groupId) return;
+                    if ((DEF)e.uEventID != eventId) return;
+                    observer.OnNext(unchecked((int)e.dwData));
+                },
+                observer.OnError,
+                observer.OnCompleted);
+
+            var config = _consumer.Configure(sim =>
+            {
+                sim.MapClientEventToSimEvent(eventId, eventName);
+                sim.AddClientEventToNotificationGroup(groupId, eventId, true); // bMaskable = true
+                sim.SetNotificationGroupPriority(groupId, SimConnect.SIMCONNECT_GROUP_PRIORITY_HIGHEST_MASKABLE);
+            }, sim =>
+            {
+                sim.RemoveClientEvent(groupId, eventId);
+            });
+
+            return () =>
+            {
+                sub.Dispose();
+                config.Dispose();
+            };
+        }).Publish().RefCount());
 
     public void Set(string name, string? sUnits, object[] values)
     {
@@ -615,7 +671,12 @@ public class SimClient : ISimClient, IDisposable
     private enum DEF : uint;
     private enum REQ : uint;
     private enum EVT : uint;
-    private enum GRP { DUMMY, INPUTS }
+    private enum GRP : uint
+    {
+        DUMMY = 0,
+        INPUTS = 1,
+        MASKED_AXIS = 2
+    }
 
     // private record WatchedVar(string Name, double Value);
 

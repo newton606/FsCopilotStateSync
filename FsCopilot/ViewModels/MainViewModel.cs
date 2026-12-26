@@ -9,6 +9,9 @@ using Connection;
 using Network;
 using ReactiveUI;
 using Simulation;
+using Simulation.Fbw;
+using Simulation.Fenix;
+using Simulation.FlightPlan;
 using Simulation.Gsx;
 using Simulation.IniBuilds;
 using Simulation.Pmdg;
@@ -32,6 +35,16 @@ public class MainViewModel : ReactiveObject, IDisposable
     private string _pmdg777OptionsText = string.Empty;
     private string _pmdg777OptionsActionText = "Enable";
     private bool _pmdg777AllEnabled;
+    private bool _showFbwDualInput;
+    private string _fbwStatusText = string.Empty;
+    private string _fbwToggleText = "Enable";
+    private string _fbwSeatText = "Seat: CAPT";
+    private bool _fbwEnabled;
+    private PilotSeat _fbwSeat = PilotSeat.Captain;
+    private string _simBriefUser = string.Empty;
+    private bool _isFetchingOfp;
+    private string _flightPlanSummary = string.Empty;
+    private string _flightPlanNote = string.Empty;
     private ViewErrors _errors = ViewErrors.None;
 
     private string Aircraft
@@ -131,6 +144,54 @@ public class MainViewModel : ReactiveObject, IDisposable
         set => this.RaiseAndSetIfChanged(ref _pmdg777OptionsActionText, value);
     }
 
+    public bool ShowFbwDualInput
+    {
+        get => _showFbwDualInput;
+        set => this.RaiseAndSetIfChanged(ref _showFbwDualInput, value);
+    }
+
+    public string FbwStatusText
+    {
+        get => _fbwStatusText;
+        set => this.RaiseAndSetIfChanged(ref _fbwStatusText, value);
+    }
+
+    public string FbwToggleText
+    {
+        get => _fbwToggleText;
+        set => this.RaiseAndSetIfChanged(ref _fbwToggleText, value);
+    }
+
+    public string FbwSeatText
+    {
+        get => _fbwSeatText;
+        set => this.RaiseAndSetIfChanged(ref _fbwSeatText, value);
+    }
+
+    public string SimBriefUser
+    {
+        get => _simBriefUser;
+        set => this.RaiseAndSetIfChanged(ref _simBriefUser, value);
+    }
+
+    public bool IsFetchingOfp
+    {
+        get => _isFetchingOfp;
+        set => this.RaiseAndSetIfChanged(ref _isFetchingOfp, value);
+    }
+
+    public string FlightPlanSummary
+    {
+        get => _flightPlanSummary;
+        set => this.RaiseAndSetIfChanged(ref _flightPlanSummary, value);
+    }
+
+    public string FlightPlanNote
+    {
+        get => _flightPlanNote;
+        set => this.RaiseAndSetIfChanged(ref _flightPlanNote, value);
+    }
+
     public bool ShowResync => Connected && ShowTakeControl;
 
     public string PeerId { get; init; }
@@ -156,6 +217,9 @@ public class MainViewModel : ReactiveObject, IDisposable
     public ReactiveCommand<Unit, Unit> AcceptGsxVersionMismatchCommand { get; }
     public ReactiveCommand<Unit, Unit> RecheckGsxVersionCommand { get; }
     public ReactiveCommand<Unit, Unit> TogglePmdg777OptionsCommand { get; }
+    public ReactiveCommand<Unit, Unit> ToggleFbwDualInputCommand { get; }
+    public ReactiveCommand<Unit, Unit> ToggleFbwSeatCommand { get; }
+    public ReactiveCommand<Unit, Unit> SyncSimBriefCommand { get; }
 
     public MainViewModel(string peerId,
         string name,
@@ -167,6 +231,9 @@ public class MainViewModel : ReactiveObject, IDisposable
         PmdgAvionicsSyncService pmdgSync,
         PmdgOptionsManager pmdgOptions,
         IniA350SyncService iniA350Sync,
+        FenixA320SyncService fenixSync,
+        FbwDualControlService fbwDualControl,
+        FlightPlanSyncService flightPlanSync,
         Updater updater)
     {
         ClientName = name;
@@ -321,26 +388,38 @@ public class MainViewModel : ReactiveObject, IDisposable
         Observable.CombineLatest(
                 pmdgSync.Status,
                 iniA350Sync.Status,
-                (p, a) => (Pmdg: p, A350: a))
+                fenixSync.Status,
+                (p, a, f) => (Pmdg: p, A350: a, Fenix: f))
             .Sample(TimeSpan.FromMilliseconds(250))
             .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(pair =>
+            .Subscribe(triple =>
             {
-                if (pair.Pmdg.IsPmdg777Active)
+                if (triple.Pmdg.IsPmdg777Active)
                 {
-                    AvionicsStatusText = !string.IsNullOrWhiteSpace(pair.Pmdg.MismatchSummary)
-                        ? $"PMDG 777: {pair.Pmdg.MismatchSummary}"
-                        : pair.Pmdg.LocalCduBroadcastDetected
+                    AvionicsStatusText = !string.IsNullOrWhiteSpace(triple.Pmdg.MismatchSummary)
+                        ? $"PMDG 777: {triple.Pmdg.MismatchSummary}"
+                        : triple.Pmdg.LocalCduBroadcastDetected
                             ? "PMDG 777 CDU/ECL: Verified in sync"
                             : "PMDG 777: Enable SDK flags below & reload 777";
                     return;
                 }
 
-                if (pair.A350.IsA350Active)
+                if (triple.A350.IsA350Active)
                 {
-                    AvionicsStatusText = !string.IsNullOrWhiteSpace(pair.A350.MismatchSummary)
-                        ? $"iniBuilds A350: {pair.A350.MismatchSummary}"
+                    AvionicsStatusText = !string.IsNullOrWhiteSpace(triple.A350.MismatchSummary)
+                        ? $"iniBuilds A350: {triple.A350.MismatchSummary}"
                         : "iniBuilds A350 FCU/ECAM: Verified in sync";
+                    return;
+                }
+
+                if (triple.Fenix.IsFenixActive)
+                {
+                    var cbInfo = triple.Fenix.PulledBreakerCount > 0
+                        ? $" ({triple.Fenix.PulledBreakerCount} CB pulled)"
+                        : string.Empty;
+                    AvionicsStatusText = !string.IsNullOrWhiteSpace(triple.Fenix.MismatchSummary)
+                        ? $"Fenix A320: {triple.Fenix.MismatchSummary}{cbInfo}"
+                        : $"Fenix A320 FCU/CB: Verified in sync{cbInfo}";
                     return;
                 }
 
@@ -348,7 +427,49 @@ public class MainViewModel : ReactiveObject, IDisposable
             })
             .DisposeWith(_d);
 
+        fbwDualControl.Status
+            .Sample(TimeSpan.FromMilliseconds(150))
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Subscribe(f =>
+            {
+                _fbwEnabled = f.IsEnabled;
+                _fbwSeat = f.LocalSeat;
+                ShowFbwDualInput = f.IsSupportedAircraft || f.IsEnabled;
+                FbwToggleText = f.IsEnabled ? "Disable" : "Enable";
+                FbwSeatText = f.LocalSeat == PilotSeat.Captain ? "Seat: CAPT" : "Seat: F/O";
+
+                if (!f.IsEnabled)
+                {
+                    FbwStatusText = "Airbus FBW Dual-Input: Off";
+                    return;
+                }
+
+                if (f.DualInputActive)
+                {
+                    FbwStatusText = "FBW: DUAL INPUT ACTIVE";
+                    return;
+                }
+
+                FbwStatusText = f.Priority switch
+                {
+                    SidestickPriority.Captain => f.PriorityLatched ? "FBW: PRIORITY LEFT (LATCHED)" : "FBW: PRIORITY LEFT",
+                    SidestickPriority.FirstOfficer => f.PriorityLatched ? "FBW: PRIORITY RIGHT (LATCHED)" : "FBW: PRIORITY RIGHT",
+                    _ => "FBW Dual-Input: Active (Summed)"
+                };
+            })
+            .DisposeWith(_d);
+
         RefreshPmdgOptionsUi(pmdgOptions.GetStatus(), justToggled: false);
+
+        flightPlanSync.Status
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Subscribe(fp =>
+            {
+                IsFetchingOfp = fp.IsFetching;
+                FlightPlanSummary = fp.Summary;
+                FlightPlanNote = fp.Note ?? string.Empty;
+            })
+            .DisposeWith(_d);
 
         JoinCommand = ReactiveCommand.CreateFromTask(async () =>
         {
@@ -406,6 +527,14 @@ public class MainViewModel : ReactiveObject, IDisposable
         {
             var status = pmdgOptions.SetAllBroadcastFlags(!_pmdg777AllEnabled);
             RefreshPmdgOptionsUi(status, justToggled: true);
+        });
+        ToggleFbwDualInputCommand = ReactiveCommand.Create(() => fbwDualControl.SetEnabled(!_fbwEnabled));
+        ToggleFbwSeatCommand = ReactiveCommand.Create(() =>
+            fbwDualControl.SetSeat(_fbwSeat == PilotSeat.Captain ? PilotSeat.FirstOfficer : PilotSeat.Captain));
+        SyncSimBriefCommand = ReactiveCommand.CreateFromTask(async ct =>
+        {
+            if (string.IsNullOrWhiteSpace(SimBriefUser)) return;
+            await flightPlanSync.FetchAndSyncSimBriefAsync(SimBriefUser, ct);
         });
     }
 

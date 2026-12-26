@@ -19,11 +19,12 @@ public class CoordinatorStateSyncTests
 
         public DualPeerFixture(bool enablePeriodicReconcile = false, int snapshotChunkSize = 100, bool startConnected = true)
         {
-            Bus = new(startConnected);
+            Bus = new(startConnected: false);
             Scheduler = new(Time);
             MasterSwitch = new(MasterSim, Bus.MasterNet);
             SlaveSwitch = new(SlaveSim, Bus.SlaveNet);
-            SlaveSwitch.Join(); // Slave starts as slave
+            SlaveSwitch.Join(); // Slave joins as slave before connecting (matches MainViewModel)
+            if (startConnected) Bus.SetRoutingEnabled(true);
 
             var opts = new CoordinatorOptions
             {

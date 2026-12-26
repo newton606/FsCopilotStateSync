@@ -110,9 +110,12 @@ internal sealed class FakeSimClient : ISimClient
     private readonly ConcurrentDictionary<string, Subject<object>> _varStreams = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, object> _structStreams = new();
     private readonly ConcurrentDictionary<string, object> _clientDataStreams = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, Subject<int>> _maskedAxisStreams = new(StringComparer.Ordinal);
 
     public List<string> ExecutedExpressions { get; } = [];
     public List<(string Name, string? Units, object[] Values)> SetCalls { get; } = [];
+    public List<(string EventName, int Value16k)> TransmittedAxes { get; } = [];
+    public List<string> LoadedFlightPlans { get; } = [];
     public List<Interact> AppliedInteractions { get; } = [];
     public BehaviorControl Control { get; private set; } = BehaviorControl.Master;
 
@@ -132,6 +135,21 @@ internal sealed class FakeSimClient : ISimClient
 
     public IObservable<T> StreamClientData<T>(string areaName) where T : struct =>
         (Subject<T>)_clientDataStreams.GetOrAdd($"{areaName}_{typeof(T).FullName}", static _ => new Subject<T>());
+
+    public IObservable<int> StreamMaskedAxis(string eventName) =>
+        _maskedAxisStreams.GetOrAdd(eventName, static _ => new Subject<int>());
+
+    public void EmitMaskedAxis(string eventName, int value16k)
+    {
+        var subj = _maskedAxisStreams.GetOrAdd(eventName, static _ => new Subject<int>());
+        subj.OnNext(value16k);
+    }
+
+    public void TransmitAxis(string eventName, int value16k) =>
+        TransmittedAxes.Add((eventName, value16k));
+
+    public void LoadFlightPlan(string filePath) =>
+        LoadedFlightPlans.Add(filePath);
 
     public void EmitClientData<T>(string areaName, T value) where T : struct
     {
@@ -187,6 +205,8 @@ internal sealed class InMemoryNetworkBus
         MasterNet = new(this, "MASTER");
         SlaveNet = new(this, "SLAVE");
     }
+
+    public void SetRoutingEnabled(bool enabled) => IsConnected = enabled;
 
     public void ConnectBoth()
     {

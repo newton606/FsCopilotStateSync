@@ -116,6 +116,31 @@
 
                     <TextBlock Classes="Note"
                                Text="Note: Make sure that all clients see each other after connecting." />
+
+                    <DockPanel IsVisible="{Binding ShowTakeControl, Converter={StaticResource Inverse}}">
+                        <Button DockPanel.Dock="Right"
+                                Classes="Connect"
+                                Content="Sync OFP"
+                                Command="{Binding SyncSimBriefCommand}"
+                                IsEnabled="{Binding IsFetchingOfp, Converter={StaticResource Inverse}}" />
+                        <TextBox Classes="Connect"
+                                 IsEnabled="{Binding IsFetchingOfp, Converter={StaticResource Inverse}}"
+                                 Watermark="SimBrief ID / Username"
+                                 Text="{Binding SimBriefUser}" />
+                    </DockPanel>
+
+                    <StackPanel Spacing="2"
+                                IsVisible="{Binding FlightPlanSummary, Converter={StaticResource NotEmpty}}">
+                        <TextBlock Foreground="#8ec6ff"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   Text="{Binding FlightPlanSummary}" />
+                        <TextBlock Classes="Note"
+                                   FontSize="11"
+                                   TextWrapping="Wrap"
+                                   IsVisible="{Binding FlightPlanNote, Converter={StaticResource NotEmpty}}"
+                                   Text="{Binding FlightPlanNote}" />
+                    </StackPanel>
                 </StackPanel>
             </Border>
 
@@ -264,6 +289,26 @@
                         <TextBlock TextWrapping="Wrap"
                                    Foreground="White"
                                    Text="{Binding GsxMismatchWarningText}" />
+                    </DockPanel>
+                </Border>
+
+                <Border IsVisible="{Binding ShowFbwDualInput}"
+                        Classes="Card Badge">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right"
+                                    Orientation="Horizontal"
+                                    Spacing="10"
+                                    VerticalAlignment="Center"
+                                    Margin="10,0,0,0">
+                            <Button Classes="Link"
+                                    Content="{Binding FbwSeatText}"
+                                    Command="{Binding ToggleFbwSeatCommand}" />
+                            <Button Classes="Link"
+                                    Content="{Binding FbwToggleText}"
+                                    Command="{Binding ToggleFbwDualInputCommand}" />
+                        </StackPanel>
+                        <TextBlock TextWrapping="Wrap"
+                                   Text="{Binding FbwStatusText}" />
                     </DockPanel>
                 </Border>
 

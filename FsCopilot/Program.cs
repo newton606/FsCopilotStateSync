@@ -10,6 +10,9 @@ using ReactiveUI.Avalonia.Splat;
 using Serilog;
 using Serilog.Events;
 using Simulation;
+using Simulation.Fbw;
+using Simulation.Fenix;
+using Simulation.FlightPlan;
 using Simulation.Gsx;
 using Simulation.IniBuilds;
 using Simulation.Pmdg;
@@ -96,8 +99,13 @@ sealed class Program
                             peerId,
                             GsxSyncOptions.Default));
                         services.AddSingleton<PmdgOptionsManager>();
+                        services.AddSingleton<ISimBriefFetcher, SimBriefFetcher>();
+                        services.AddSingleton<FlightPlanDeployer>();
+                        services.AddSingleton<FlightPlanSyncService>();
                         services.AddSingleton<PmdgAvionicsSyncService>();
                         services.AddSingleton<IniA350SyncService>();
+                        services.AddSingleton<FenixA320SyncService>();
+                        services.AddSingleton<FbwDualControlService>();
                         services.AddSingleton(sp => new MainViewModel(
                             peerId,
                             name,
@@ -109,6 +117,9 @@ sealed class Program
                             sp.GetRequiredService<PmdgAvionicsSyncService>(),
                             sp.GetRequiredService<PmdgOptionsManager>(),
                             sp.GetRequiredService<IniA350SyncService>(),
+                            sp.GetRequiredService<FenixA320SyncService>(),
+                            sp.GetRequiredService<FbwDualControlService>(),
+                            sp.GetRequiredService<FlightPlanSyncService>(),
                             sp.GetRequiredService<Updater>()
                         ));
                     }

@@ -12,7 +12,7 @@ template <typename T> class stream_buffer
   public:
     void push(double t_local, const T& v)
     {
-        if (t_local - last_time_ < 0.2)
+        if (t_local - last_time_ < 0.015)
         {
             pending_ = {t_local, v};
             has_pending_ = true;
