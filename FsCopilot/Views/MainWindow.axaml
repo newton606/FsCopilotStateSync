@@ -243,6 +243,23 @@
             </Border>
 
             <StackPanel Grid.Row="3" Spacing="10">
+                <Border IsVisible="{Binding Connected}"
+                        Classes="Card Badge Info">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right"
+                                Classes="Link"
+                                Content="Resync"
+                                IsVisible="{Binding ShowResync}"
+                                Command="{Binding ResyncCommand}" />
+                        <StackPanel Spacing="2">
+                            <TextBlock IsVisible="{Binding StateSyncText, Converter={StaticResource NotEmpty}}"
+                                       Text="{Binding StateSyncText}" />
+                            <TextBlock IsVisible="{Binding GsxStatusText, Converter={StaticResource NotEmpty}}"
+                                       Text="{Binding GsxStatusText}" />
+                        </StackPanel>
+                    </DockPanel>
+                </Border>
+
                 <Border IsVisible="{Binding NewProfileAvailable}"
                         Classes="Card Badge Info">
                     <DockPanel>

@@ -10,6 +10,7 @@ using ReactiveUI.Avalonia.Splat;
 using Serilog;
 using Serilog.Events;
 using Simulation;
+using Simulation.Gsx;
 using ViewModels;
 
 sealed class Program
@@ -86,6 +87,12 @@ sealed class Program
                         //     : new HybridNetwork("p2p.fscopilot.com", peerId, name));
                         services.AddSingleton<MasterSwitch>();
                         services.AddSingleton<Coordinator>();
+                        services.AddSingleton(sp => new GsxSyncService(
+                            sp.GetRequiredService<ISimClient>(),
+                            sp.GetRequiredService<INetwork>(),
+                            sp.GetRequiredService<MasterSwitch>(),
+                            peerId,
+                            GsxSyncOptions.Default));
                         services.AddSingleton(sp => new MainViewModel(
                             peerId,
                             name,
@@ -93,6 +100,7 @@ sealed class Program
                             sp.GetRequiredService<SimClient>(),
                             sp.GetRequiredService<MasterSwitch>(),
                             sp.GetRequiredService<Coordinator>(),
+                            sp.GetRequiredService<GsxSyncService>(),
                             sp.GetRequiredService<Updater>()
                         ));
                     }

@@ -98,3 +98,25 @@ When running as **Slave** with GSX sync enabled:
 - Local Couatl animations (individual passenger walking paths, vehicle speeds) are autonomous per client — expect ~1–2 second visual alignment, not frame-exact lockstep.
 - Both pilots should use matching scenery/GSX airport profiles for identical gate geometry and jetway placement.
 - Late-joining mid-boarding will sync aircraft fuel/payload/doors immediately via Phase 1's state snapshot, while GSX visual vehicles can only start fresh or wait for the next service phase.
+
+---
+
+## 5. Phase 2 Implementation Notes
+
+Implemented in `FsCopilot/Simulation/Gsx/GsxModels.cs` and `FsCopilot/Simulation/Gsx/GsxSyncService.cs`, wired into `Program.cs`, `MainViewModel.cs`, and `MainWindow.axaml`:
+
+1. **Capability Handshake (`GsxCapabilities` packet)**:
+   - Monitors `L:FSDT_GSX_COUATL_STARTED` and `L:FSDT_GSX_VERSION_MAJOR/MINOR/BUILD`.
+   - Exchanges capabilities on peer join and whenever local Couatl state changes.
+   - Activates GSX sync **strictly** when both local and at least one connected peer report `HasGsx == true`.
+2. **Host → Slave Service & Menu Orchestration**:
+   - Watches all 13 `L:FSDT_GSX_*_STATE` LVars on Host; genuine transitions into `Requested (4)` or `Performing (5)` emit `GsxServiceCommand` (handles both menu-triggered and EFB-triggered GSX calls, e.g. Fenix/PMDG/iniBuilds).
+   - Watches `L:FSDT_GSX_MENU_CHOICE` (`0..9`) on Host to forward submenu choices (`GsxMenuChoicePacket`), with a `MenuToServiceCorrelationWindow` (1.5 s) so a single menu click does not emit duplicate commands.
+   - On Slave, all menu triggers run through a **serialized command queue** (`1 (>L:FSDT_GSX_MENU_OPEN)` → `MenuOpenDelay` → `slot (>L:FSDT_GSX_MENU_CHOICE)` → `CommandSpacing`) and always perform a **pre-trigger state check** against Slave's own `L:FSDT_GSX_*_STATE` to prevent double-triggering.
+   - Syncs safe Category B writable LVars (`SetGate_*`, `NUMPASSENGERS_TOTAL`, `ENGINE_START_CONFIRMED`, `BYPASS_PIN`, `DEICING_TYPE`, etc.) one-way Host → Slave with pre-apply checks and an initial snapshot upon GSX activation.
+3. **Slave Conflict Guards (Automatic Apply & Restore)**:
+   - On entering active Slave GSX mode, saves and disables Slave's `AUTOMATION_FUEL`, `AUTOMATION_PAYLOAD`, `AUTOMATION_DOORS`, `SETTINGS_PROGRESS_REFUEL`, and (when `AllowSlavePushback == false`, the safe default) `SETTINGS_PUSHBACK_FULLFREEZE`, and suppresses Slave pushback triggers so Master's `Physics` stream remains uncontested.
+   - Automatically restores Slave's saved GSX automation LVars on disconnect, role handover (`TakeControl`), or disposal.
+4. **UI Visibility (`MainViewModel` / `MainWindow`)**:
+   - Displays live `StateSyncText` + a Slave **Resync** button, alongside `GsxStatusText` (`GSX Sync Active`, version mismatch notice, or partner-missing notice).
+

@@ -9,6 +9,7 @@ using Connection;
 using Network;
 using ReactiveUI;
 using Simulation;
+using Simulation.Gsx;
 
 public class MainViewModel : ReactiveObject, IDisposable
 {
@@ -20,6 +21,8 @@ public class MainViewModel : ReactiveObject, IDisposable
     private bool _connected;
     private bool _showTakeControl;
     private bool _newProfileAvailable;
+    private string _stateSyncText = string.Empty;
+    private string _gsxStatusText = string.Empty;
     private ViewErrors _errors = ViewErrors.None;
 
     private string Aircraft
@@ -71,6 +74,20 @@ public class MainViewModel : ReactiveObject, IDisposable
         set => this.RaiseAndSetIfChanged(ref _newProfileAvailable, value);
     }
 
+    public string StateSyncText
+    {
+        get => _stateSyncText;
+        set => this.RaiseAndSetIfChanged(ref _stateSyncText, value);
+    }
+
+    public string GsxStatusText
+    {
+        get => _gsxStatusText;
+        set => this.RaiseAndSetIfChanged(ref _gsxStatusText, value);
+    }
+
+    public bool ShowResync => Connected && ShowTakeControl;
+
     public string PeerId { get; init; }
     public string ClientName { get; init; }
 
@@ -90,6 +107,7 @@ public class MainViewModel : ReactiveObject, IDisposable
     public ReactiveCommand<Unit, Unit> LeaveCommand { get; }
     public ReactiveCommand<Unit, Unit> TakeControlCommand { get; }
     public ReactiveCommand<Unit, Unit> DownloadProfileCommand { get; }
+    public ReactiveCommand<Unit, Unit> ResyncCommand { get; }
 
     public MainViewModel(string peerId,
         string name,
@@ -97,6 +115,7 @@ public class MainViewModel : ReactiveObject, IDisposable
         SimClient sim,
         MasterSwitch masterSwitch,
         Coordinator coordinator,
+        GsxSyncService gsxSync,
         Updater updater)
     {
         ClientName = name;
@@ -177,6 +196,7 @@ public class MainViewModel : ReactiveObject, IDisposable
                     HasSeparatorAfter: i++ < peers.Count - 1
                 ));
                 Connected = Connections.Any();
+                this.RaisePropertyChanged(nameof(ShowResync));
             })
             .DisposeWith(_d);
 
@@ -197,7 +217,47 @@ public class MainViewModel : ReactiveObject, IDisposable
             .Sample(TimeSpan.FromMilliseconds(250))
             .Select(isMaster => !isMaster)
             .ObserveOn(RxApp.MainThreadScheduler)
-            .Subscribe(isSlave => ShowTakeControl = isSlave)
+            .Subscribe(isSlave =>
+            {
+                ShowTakeControl = isSlave;
+                this.RaisePropertyChanged(nameof(ShowResync));
+            })
+            .DisposeWith(_d);
+
+        coordinator.SyncStatus
+            .Sample(TimeSpan.FromMilliseconds(250))
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Subscribe(s =>
+            {
+                if (s.TrackedVariables == 0)
+                {
+                    StateSyncText = string.Empty;
+                    return;
+                }
+
+                StateSyncText = s.PendingVerifications > 0
+                    ? $"State sync: Converging ({s.PendingVerifications})..."
+                    : s.IsInSync
+                        ? $"State sync: In sync ({s.TrackedVariables} vars)"
+                        : $"State sync: Resyncing ({s.TrackedVariables} vars)";
+            })
+            .DisposeWith(_d);
+
+        gsxSync.Status
+            .Sample(TimeSpan.FromMilliseconds(250))
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Subscribe(g =>
+            {
+                GsxStatusText = g.IsActive
+                    ? g.VersionMismatch
+                        ? $"GSX Sync Active (v{g.LocalVersion} vs v{g.RemoteVersion})"
+                        : string.IsNullOrWhiteSpace(g.LastAction)
+                            ? "GSX Sync Active"
+                            : $"GSX Sync Active — {g.LastAction}"
+                    : g.LocalAvailable && Connected
+                        ? "GSX detected locally (partner has no GSX)"
+                        : string.Empty;
+            })
             .DisposeWith(_d);
 
         JoinCommand = ReactiveCommand.CreateFromTask(async () =>
@@ -248,6 +308,8 @@ public class MainViewModel : ReactiveObject, IDisposable
             var defs = Definitions.Save(definitions.Value.Name, cfg);
             definitions.OnNext(defs);
         });
+
+        ResyncCommand = ReactiveCommand.Create(() => coordinator.RequestFullSync(force: true));
     }
 
     public void Dispose() => _d.Dispose();
