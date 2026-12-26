@@ -29,9 +29,14 @@ public sealed class PmdgOptionsManager
 
     private readonly IReadOnlyList<string> _searchRoots;
 
-    public PmdgOptionsManager(IEnumerable<string>? searchRoots = null)
+    public PmdgOptionsManager()
+        : this(GetDefaultSearchRoots())
     {
-        _searchRoots = searchRoots?.ToArray() ?? GetDefaultSearchRoots();
+    }
+
+    public PmdgOptionsManager(IEnumerable<string> searchRoots)
+    {
+        _searchRoots = searchRoots.ToArray();
     }
 
     public static string[] GetDefaultSearchRoots()

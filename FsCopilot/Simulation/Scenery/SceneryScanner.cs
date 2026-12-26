@@ -36,9 +36,14 @@ public sealed class SceneryScanner : ISceneryScanner
 {
     private readonly IReadOnlyList<(string Root, string Source)> _scanDirs;
 
-    public SceneryScanner(IEnumerable<(string Root, string Source)>? scanDirs = null)
+    public SceneryScanner()
+        : this(GetDefaultScanDirectories())
     {
-        _scanDirs = scanDirs?.ToArray() ?? GetDefaultScanDirectories();
+    }
+
+    public SceneryScanner(IEnumerable<(string Root, string Source)> scanDirs)
+    {
+        _scanDirs = scanDirs.ToArray();
     }
 
     public static (string Root, string Source)[] GetDefaultScanDirectories()

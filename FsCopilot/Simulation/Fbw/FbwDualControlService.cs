@@ -10,7 +10,9 @@ public sealed record FbwDualControlStatus(
     SidestickPriority Priority,
     bool PriorityLatched,
     bool DualInputActive,
-    FbwAudioAlert LastAlert)
+    FbwAudioAlert LastAlert,
+    bool LocalPriorityButtonDown = false,
+    bool RemoteInputActive = false)
 {
     public static readonly FbwDualControlStatus Initial = new(
         false, false, PilotSeat.Captain, SidestickPriority.None, false, false, FbwAudioAlert.None);
@@ -30,6 +32,13 @@ public sealed class FbwDualControlService : IDisposable
     public const string AileronAxisEvent = "AXIS_AILERONS_SET";
     public const string RudderAxisEvent = "AXIS_RUDDER_SET";
 
+    public const string YokePitchSimVar = "A:YOKE Y POSITION";
+    public const string YokeRollSimVar = "A:YOKE X POSITION";
+    public const string RudderPedalSimVar = "A:RUDDER PEDAL POSITION";
+
+    public const string FenixCaptPriorityPb = "L:S_FC_CAPT_INST_DISCONNECT";
+    public const string FenixFoPriorityPb = "L:S_FC_FO_INST_DISCONNECT";
+
     private readonly ISimClient _sim;
     private readonly INetwork _net;
     private readonly MasterSwitch _masterSwitch;
@@ -41,12 +50,17 @@ public sealed class FbwDualControlService : IDisposable
     private readonly Subject<FbwAudioAlert> _alerts = new();
     private readonly Lock _gate = new();
 
+    private string _currentAircraft = string.Empty;
     private bool _isSupportedAircraft;
     private bool _isEnabled;
     private bool _hasConnectedPeers;
     private bool _seatCustomized;
     private PilotSeat _localSeat = PilotSeat.Captain;
 
+    private bool _hasMaskedAxisSignal;
+    private bool _loggedYokeFallback;
+    private bool _loggedRemoteRx;
+    private bool _wasInjectingFallback;
     private double _localPitch;
     private double _localRoll;
     private double _localRudder;
@@ -85,6 +99,7 @@ public sealed class FbwDualControlService : IDisposable
 
         _net.RegisterPacket<FbwPilotInputPacket, FbwPilotInputPacket.Codec>();
         _net.RegisterPacket<FbwPriorityStatePacket, FbwPriorityStatePacket.Codec>();
+        _net.RegisterPacket<FbwTogglePacket, FbwTogglePacket.Codec>();
 
         _d.Add(_axisCaptureSubs);
         _d.Add(_sim.Aircraft.Subscribe(OnAircraftChanged));
@@ -92,6 +107,7 @@ public sealed class FbwDualControlService : IDisposable
         _d.Add(_masterSwitch.Master.DistinctUntilChanged().Subscribe(_ => OnRoleChanged()));
         _d.Add(_net.Stream<FbwPilotInputPacket>().Subscribe(OnRemotePilotInput));
         _d.Add(_net.Stream<FbwPriorityStatePacket>().Subscribe(OnRemotePriorityState));
+        _d.Add(_net.Stream<FbwTogglePacket>().Subscribe(OnRemoteToggle));
 
         if (_options.SendInterval > TimeSpan.Zero)
         {
@@ -109,22 +125,47 @@ public sealed class FbwDualControlService : IDisposable
         _status.Dispose();
     }
 
-    public void SetEnabled(bool enabled)
+    public void SetEnabled(bool enabled) => SetEnabledInternal(enabled, broadcast: true);
+
+    private void SetEnabledInternal(bool enabled, bool broadcast)
     {
+        bool hasPeers;
         lock (_gate)
         {
             if (_isEnabled == enabled) return;
             _isEnabled = enabled;
+            hasPeers = _hasConnectedPeers;
             _mixer.Reset();
+            _hasMaskedAxisSignal = false;
+            _loggedYokeFallback = false;
+            _loggedRemoteRx = false;
+            _wasInjectingFallback = false;
             _remoteSample = AxisSample.Neutral;
             _remoteLastSeenUtc = null;
+            _localPriorityPb = false;
             _lastPriority = SidestickPriority.None;
             _lastLatched = false;
             _lastDualInput = false;
         }
 
+        Log.Information("[FBW] Airbus FBW Dual-Input {State} (Aircraft={Aircraft}, Role={Role}, Seat={Seat})",
+            enabled ? "ENABLED" : "DISABLED",
+            _currentAircraft,
+            _masterSwitch.IsMaster ? "Host" : "Slave",
+            _localSeat);
+
         UpdateAxisCaptureSubscription();
+        if (broadcast && hasPeers)
+            _net.SendAll(new FbwTogglePacket(enabled), unreliable: false);
+
         PublishStatus();
+    }
+
+    private void OnRemoteToggle(FbwTogglePacket pkt)
+    {
+        Log.Information("[FBW] Peer {Action} Airbus FBW Dual-Input; synchronizing local state",
+            pkt.Enabled ? "enabled" : "disabled");
+        SetEnabledInternal(pkt.Enabled, broadcast: false);
     }
 
     public void SetSeat(PilotSeat seat)
@@ -138,16 +179,37 @@ public sealed class FbwDualControlService : IDisposable
             _mixer.Reset();
         }
 
+        UpdateAxisCaptureSubscription();
         PublishStatus();
     }
 
     /// <summary>
-    /// Sets local Sidestick Priority Takeover Pushbutton pressed/released state (bindable to joystick button or UI).
+    /// Sets local Sidestick Priority Takeover Pushbutton pressed/released state (bindable to cockpit PB or UI).
     /// </summary>
     public void SetLocalPriorityButton(bool pressed)
     {
-        lock (_gate) _localPriorityPb = pressed;
+        bool changed;
+        lock (_gate)
+        {
+            changed = _localPriorityPb != pressed;
+            _localPriorityPb = pressed;
+        }
+
+        if (changed)
+            Log.Information("[FBW] Local Sidestick Priority PB: {State} (Seat={Seat})", pressed ? "PRESSED" : "RELEASED", _localSeat);
+
         Tick();
+        if (changed) PublishStatus();
+    }
+
+    /// <summary>
+    /// Toggles local Sidestick Priority Takeover hold from the UI button.
+    /// </summary>
+    public void ToggleLocalPriorityButton()
+    {
+        bool next;
+        lock (_gate) next = !_localPriorityPb;
+        SetLocalPriorityButton(next);
     }
 
     /// <summary>
@@ -191,6 +253,7 @@ public sealed class FbwDualControlService : IDisposable
         DualInputMixResult mix;
         bool stateChanged;
         bool triggerPhysicsHandover = false;
+        bool shouldTransmitAxes;
 
         lock (_gate)
         {
@@ -216,6 +279,39 @@ public sealed class FbwDualControlService : IDisposable
                     triggerPhysicsHandover = true;
             }
 
+            // When SimConnect masking IS intercepting Host's hardware stick, always transmit mixed output.
+            // In MSFS 2024 Yoke-SimVar fallback mode (no masked events), ONLY inject when remote pilot is
+            // actively deflecting or holding Priority (plus one final release frame), so we NEVER zero-lock
+            // or fight Host's native stick while remote is neutral!
+            var remoteFresh = _remoteLastSeenUtc is { } lastSeen &&
+                              (_options.TimeProvider.GetUtcNow() - lastSeen) <= _options.RemoteInputTimeout;
+            var remoteDeflected = remoteFresh && (
+                Math.Abs(_remoteSample.Pitch) > _options.Deadzone ||
+                Math.Abs(_remoteSample.Roll) > _options.Deadzone ||
+                Math.Abs(_remoteSample.Rudder) > _options.Deadzone ||
+                _remoteSample.PriorityButtonDown ||
+                mix.Priority == (remoteSeat == PilotSeat.FirstOfficer ? SidestickPriority.FirstOfficer : SidestickPriority.Captain));
+
+            if (_hasMaskedAxisSignal)
+            {
+                shouldTransmitAxes = true;
+            }
+            else if (remoteDeflected)
+            {
+                shouldTransmitAxes = true;
+                _wasInjectingFallback = true;
+            }
+            else if (_wasInjectingFallback)
+            {
+                // Send one clean frame restoring local stick position after remote releases
+                shouldTransmitAxes = true;
+                _wasInjectingFallback = false;
+            }
+            else
+            {
+                shouldTransmitAxes = false;
+            }
+
             _lastPriority = mix.Priority;
             _lastLatched = mix.PriorityLatched;
             _lastDualInput = mix.DualInputActive;
@@ -223,9 +319,12 @@ public sealed class FbwDualControlService : IDisposable
                 _lastAlert = mix.Alert;
         }
 
-        _sim.TransmitAxis(ElevatorAxisEvent, mix.Pitch16k);
-        _sim.TransmitAxis(AileronAxisEvent, mix.Roll16k);
-        _sim.TransmitAxis(RudderAxisEvent, mix.Rudder16k);
+        if (shouldTransmitAxes)
+        {
+            _sim.TransmitAxis(ElevatorAxisEvent, mix.Pitch16k);
+            _sim.TransmitAxis(AileronAxisEvent, mix.Roll16k);
+            _sim.TransmitAxis(RudderAxisEvent, mix.Rudder16k);
+        }
 
         if (mix.Alert != FbwAudioAlert.None)
             _alerts.OnNext(mix.Alert);
@@ -247,21 +346,33 @@ public sealed class FbwDualControlService : IDisposable
     private void OnAircraftChanged(string aircraft)
     {
         var supported = !string.IsNullOrWhiteSpace(aircraft) && _options.AircraftMatcher(aircraft);
-        lock (_gate) _isSupportedAircraft = supported;
+        lock (_gate)
+        {
+            _currentAircraft = aircraft ?? string.Empty;
+            _isSupportedAircraft = supported;
+        }
+        UpdateAxisCaptureSubscription();
         PublishStatus();
     }
 
     private void OnPeersChanged(ICollection<Peer> peers)
     {
+        bool shouldBroadcastEnabled;
         lock (_gate)
         {
+            var wasConnected = _hasConnectedPeers;
             _hasConnectedPeers = peers.Count > 0;
+            shouldBroadcastEnabled = !wasConnected && _hasConnectedPeers && _isEnabled && _masterSwitch.IsMaster;
             if (!_hasConnectedPeers)
             {
                 _remoteSample = AxisSample.Neutral;
                 _remoteLastSeenUtc = null;
+                _loggedRemoteRx = false;
             }
         }
+
+        if (shouldBroadcastEnabled)
+            _net.SendAll(new FbwTogglePacket(true), unreliable: false);
 
         PublishStatus();
     }
@@ -286,7 +397,14 @@ public sealed class FbwDualControlService : IDisposable
     private void UpdateAxisCaptureSubscription()
     {
         bool enabled;
-        lock (_gate) enabled = _isEnabled;
+        string aircraft;
+        PilotSeat seat;
+        lock (_gate)
+        {
+            enabled = _isEnabled;
+            aircraft = _currentAircraft;
+            seat = _localSeat;
+        }
 
         if (!enabled)
         {
@@ -296,16 +414,96 @@ public sealed class FbwDualControlService : IDisposable
 
         var subs = new CompositeDisposable
         {
-            _sim.StreamMaskedAxis(ElevatorAxisEvent).Subscribe(v => { lock (_gate) _localPitch = AxisSample.From16k(v); }),
-            _sim.StreamMaskedAxis(AileronAxisEvent).Subscribe(v => { lock (_gate) _localRoll = AxisSample.From16k(v); }),
-            _sim.StreamMaskedAxis(RudderAxisEvent).Subscribe(v => { lock (_gate) _localRudder = AxisSample.From16k(v); })
+            // 1. Primary: SimConnect masked axis events (blocks raw stick from bypassing mixer when emitted)
+            _sim.StreamMaskedAxis(ElevatorAxisEvent).Subscribe(v =>
+            {
+                lock (_gate)
+                {
+                    if (!_hasMaskedAxisSignal)
+                        Log.Information("[FBW] Capturing local sidestick via SimConnect masked axis events");
+                    _hasMaskedAxisSignal = true;
+                    _localPitch = AxisSample.From16k(v);
+                }
+            }),
+            _sim.StreamMaskedAxis(AileronAxisEvent).Subscribe(v =>
+            {
+                lock (_gate)
+                {
+                    _hasMaskedAxisSignal = true;
+                    _localRoll = AxisSample.From16k(v);
+                }
+            }),
+            _sim.StreamMaskedAxis(RudderAxisEvent).Subscribe(v =>
+            {
+                lock (_gate)
+                {
+                    _hasMaskedAxisSignal = true;
+                    _localRudder = AxisSample.From16k(v);
+                }
+            }),
+
+            // 2. Fallback for MSFS 2024 native Input Actions & external-FBW aircraft (e.g. Fenix):
+            //    read A:YOKE Y/X POSITION and A:RUDDER PEDAL POSITION (-1..+1, inverted to match AXIS_*_SET polarity).
+            _sim.Stream(YokePitchSimVar, "Position").Subscribe(raw =>
+            {
+                if (!StateValueComparer.TryToDouble(raw, out var d)) return;
+                lock (_gate)
+                {
+                    if (_hasMaskedAxisSignal) return;
+                    if (_wasInjectingFallback) return; // avoid reading back our own injected axis on Host
+                    if (!_loggedYokeFallback && Math.Abs(d) > _options.Deadzone)
+                    {
+                        _loggedYokeFallback = true;
+                        Log.Information("[FBW] Capturing local sidestick via MSFS 2024 Yoke SimVar fallback");
+                    }
+                    _localPitch = Math.Clamp(-d, -1.0, 1.0);
+                }
+            }),
+            _sim.Stream(YokeRollSimVar, "Position").Subscribe(raw =>
+            {
+                if (!StateValueComparer.TryToDouble(raw, out var d)) return;
+                lock (_gate)
+                {
+                    if (_hasMaskedAxisSignal || _wasInjectingFallback) return;
+                    _localRoll = Math.Clamp(-d, -1.0, 1.0);
+                }
+            }),
+            _sim.Stream(RudderPedalSimVar, "Position").Subscribe(raw =>
+            {
+                if (!StateValueComparer.TryToDouble(raw, out var d)) return;
+                lock (_gate)
+                {
+                    if (_hasMaskedAxisSignal || _wasInjectingFallback) return;
+                    _localRudder = Math.Clamp(-d, -1.0, 1.0);
+                }
+            })
         };
+
+        // 3. Wire Fenix cockpit Sidestick Priority Takeover PB (momentary counter: odd = pressed, even = released)
+        if (aircraft.Contains("FNX", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("Fenix", StringComparison.OrdinalIgnoreCase))
+        {
+            var pbLVar = seat == PilotSeat.Captain ? FenixCaptPriorityPb : FenixFoPriorityPb;
+            var hasBaseline = false;
+            subs.Add(_sim.Stream(pbLVar, "Number").Subscribe(raw =>
+            {
+                if (!StateValueComparer.TryToDouble(raw, out var d)) return;
+                var pressed = ((int)Math.Round(d) & 1) == 1;
+                if (!hasBaseline)
+                {
+                    hasBaseline = true;
+                    if (!pressed) return;
+                }
+                SetLocalPriorityButton(pressed);
+            }));
+        }
 
         _axisCaptureSubs.Disposable = subs;
     }
 
     private void OnRemotePilotInput(FbwPilotInputPacket pkt)
     {
+        bool firstRx = false;
         lock (_gate)
         {
             if (!_isEnabled || !_masterSwitch.IsMaster) return;
@@ -316,6 +514,17 @@ public sealed class FbwDualControlService : IDisposable
                 AxisSample.From16k(pkt.Rudder16k),
                 pkt.PriorityDown);
             _remoteLastSeenUtc = _options.TimeProvider.GetUtcNow();
+            if (!_loggedRemoteRx)
+            {
+                _loggedRemoteRx = true;
+                firstRx = true;
+            }
+        }
+
+        if (firstRx)
+        {
+            Log.Information("[FBW] Receiving live sidestick input stream from remote pilot (Seat={Seat})", (PilotSeat)pkt.Seat);
+            PublishStatus();
         }
     }
 
@@ -350,6 +559,8 @@ public sealed class FbwDualControlService : IDisposable
         FbwDualControlStatus status;
         lock (_gate)
         {
+            var remoteActive = _remoteLastSeenUtc is { } lastSeen &&
+                               (_options.TimeProvider.GetUtcNow() - lastSeen) <= _options.RemoteInputTimeout;
             status = new(
                 _isSupportedAircraft,
                 _isEnabled,
@@ -357,10 +568,21 @@ public sealed class FbwDualControlService : IDisposable
                 _lastPriority,
                 _lastLatched,
                 _lastDualInput,
-                _lastAlert);
+                _lastAlert,
+                _localPriorityPb,
+                remoteActive);
         }
 
         _status.OnNext(status);
+    }
+
+    internal sealed record FbwTogglePacket(bool Enabled)
+    {
+        public sealed class Codec : IPacketCodec<FbwTogglePacket>
+        {
+            public void Encode(FbwTogglePacket p, BinaryWriter bw) => bw.Write(p.Enabled);
+            public FbwTogglePacket Decode(BinaryReader br) => new(br.ReadBoolean());
+        }
     }
 
     internal sealed record FbwPilotInputPacket(

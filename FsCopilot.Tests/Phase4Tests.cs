@@ -1,5 +1,6 @@
 namespace FsCopilot.Tests;
 
+using FsCopilot.Network;
 using FsCopilot.Simulation;
 using FsCopilot.Simulation.IniBuilds;
 using FsCopilot.Simulation.Pmdg;
@@ -76,6 +77,36 @@ public class PmdgOptionsManagerTests : IDisposable
         Assert.Contains("EnableDataBroadcast=0", contentAfterDisable);
         Assert.Contains("EnableCDUBroadcast.0=0", contentAfterDisable);
     }
+
+    [Fact]
+    public void CodecsSchema_StaysFixed64HexCharsRegardlessOfRegisteredPacketCount()
+    {
+        var codecs1 = new Codecs()
+            .Add<PeerTags, PeerTags.Codec>()
+            .Add<Physics, Physics.Codec>()
+            .Add<Surfaces, Surfaces.Codec>()
+            .Add<Coordinator.Update, Coordinator.Update.Codec>()
+            .Add<Coordinator.StateSnapshotRequest, Coordinator.StateSnapshotRequest.Codec>()
+            .Add<Coordinator.StateSnapshot, Coordinator.StateSnapshot.Codec>()
+            .Add<Coordinator.StateDigest, Coordinator.StateDigest.Codec>();
+
+        var codecs2 = new Codecs()
+            .Add<PeerTags, PeerTags.Codec>()
+            .Add<Physics, Physics.Codec>()
+            .Add<Surfaces, Surfaces.Codec>()
+            .Add<Coordinator.Update, Coordinator.Update.Codec>()
+            .Add<Coordinator.StateSnapshotRequest, Coordinator.StateSnapshotRequest.Codec>()
+            .Add<Coordinator.StateSnapshot, Coordinator.StateSnapshot.Codec>()
+            .Add<Coordinator.StateDigest, Coordinator.StateDigest.Codec>();
+
+        var codecsDifferent = new Codecs()
+            .Add<PeerTags, PeerTags.Codec>()
+            .Add<Physics, Physics.Codec>();
+
+        Assert.Equal(64, codecs1.Schema.Length);
+        Assert.Equal(codecs1.Schema, codecs2.Schema);
+        Assert.NotEqual(codecs1.Schema, codecsDifferent.Schema);
+    }
 }
 
 public class IniA350SyncServiceTests
@@ -129,9 +160,9 @@ public class IniA350SyncServiceTests
         fx.MasterSim.EmitAircraft("PMDG_777_300ER");
         Assert.False(fx.MasterA350.CurrentStatus.IsA350Active);
 
-        // Load iniBuilds A350 on both and connect
-        fx.MasterSim.EmitAircraft("inibuilds-aircraft-a350-900");
-        fx.SlaveSim.EmitAircraft("inibuilds-aircraft-a350-900");
+        // Load iniBuilds A350 (exact MSFS 2024 SimObject name "A350") on both and connect
+        fx.MasterSim.EmitAircraft("A350");
+        fx.SlaveSim.EmitAircraft("A350");
         fx.Bus.ConnectBoth();
 
         Assert.True(fx.MasterA350.CurrentStatus.IsA350Active);
@@ -176,13 +207,13 @@ public class IniA350SyncServiceTests
         fx.SlaveSim.EmitVar(IniA350Vars.OisAutoGsxBoarding, 1);
         fx.SlaveSim.EmitVar(IniA350Vars.OisAutoGsxRefuel, 1);
         fx.SlaveSim.EmitVar(IniA350Vars.OisAutoGsxCatering, 1);
-        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.SlaveSim.SetCalls.Clear();
 
-        // Connect -> Slave OIS auto-GSX guards disabled
+        // Connect -> Slave OIS auto-GSX guards disabled via direct SetLVar
         fx.Bus.ConnectBoth();
-        Assert.Contains($"0 (>{IniA350Vars.OisAutoGsxBoarding})", fx.SlaveSim.ExecutedExpressions);
-        Assert.Contains($"0 (>{IniA350Vars.OisAutoGsxRefuel})", fx.SlaveSim.ExecutedExpressions);
-        Assert.Contains($"0 (>{IniA350Vars.OisAutoGsxCatering})", fx.SlaveSim.ExecutedExpressions);
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxBoarding && StateValueComparer.AreEqual(c.Values[0], 0));
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxRefuel && StateValueComparer.AreEqual(c.Values[0], 0));
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxCatering && StateValueComparer.AreEqual(c.Values[0], 0));
 
         // Master opens ECAM Checklist while Slave has it closed -> mismatch + alignment triggered
         fx.MasterSim.EmitVar(IniA350Vars.EcamChecklistOpen, 0);
@@ -198,10 +229,10 @@ public class IniA350SyncServiceTests
         Assert.True(fx.SlaveA350.CurrentStatus.EcamInSync);
 
         // Disconnect -> Slave OIS auto-GSX settings restored!
-        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.SlaveSim.SetCalls.Clear();
         fx.Bus.DisconnectBoth();
-        Assert.Contains($"1 (>{IniA350Vars.OisAutoGsxBoarding})", fx.SlaveSim.ExecutedExpressions);
-        Assert.Contains($"1 (>{IniA350Vars.OisAutoGsxRefuel})", fx.SlaveSim.ExecutedExpressions);
-        Assert.Contains($"1 (>{IniA350Vars.OisAutoGsxCatering})", fx.SlaveSim.ExecutedExpressions);
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxBoarding && StateValueComparer.AreEqual(c.Values[0], 1));
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxRefuel && StateValueComparer.AreEqual(c.Values[0], 1));
+        Assert.Contains(fx.SlaveSim.SetCalls, c => c.Name == IniA350Vars.OisAutoGsxCatering && StateValueComparer.AreEqual(c.Values[0], 1));
     }
 }

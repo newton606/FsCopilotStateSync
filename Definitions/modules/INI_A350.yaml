@@ -1,171 +1,42 @@
-# iniBuilds A350 (-900 / -1000 / ULR) Shared Cockpit Base Module
-# Leverages Phase 1 State Sync (pre-apply state checks, closed-loop verification, snapshots, anti-entropy).
-#
-# Note: Verify exact LVar names against your installed iniBuilds A350 build using `FsCopilot.exe --dev`.
-# Most A350 ECAM Electronic Checklist (C/L) items are closed-loop (auto-sensed from aircraft switches),
-# so keeping overhead, pedestal, FCU, and flight controls state-verified automatically syncs sensed C/L items.
-
-include:
-  - modules/fuel.yaml
-  - modules/payload.yaml
-
-master:
-  # Primary flight controls / throttles / braking / spoilers (Master -> Slave)
-  - get: A:GENERAL ENG THROTTLE LEVER POSITION:1, Percent
-    set: (>K:THROTTLE1_SET)
-  - get: A:GENERAL ENG THROTTLE LEVER POSITION:2, Percent
-    set: (>K:THROTTLE2_SET)
-  - get: A:SPOILERS HANDLE POSITION, Percent Over 100
-    set: "`${Math.round(value * 16383)} (>K:AXIS_SPOILER_SET)`"
-  - get: A:FLAPS HANDLE INDEX, Number
-    set: (>K:FLAPS_SET)
-  - get: A:GEAR HANDLE POSITION, Bool
-    set: "value ? '(>K:GEAR_DOWN)' : '(>K:GEAR_UP)'"
+# Updated: 2026-12-26 17:00:00
+# iniBuilds A350 (V2) FCU/ECAM/OIS verification module (verified against inibuilds-A350.wasm & A350_Interior.behavior.xml)
+# Note: Top-level Definitions/A350.yaml provides the full aircraft sync profile for MSFS SimObject "A350".
 
 shared:
-  # ======================== FCU / AUTOFLIGHT ========================
-  - get: L:INI_AP1_ON
-    verify: true
-    max_retries: 2
-  - get: L:INI_AP2_ON
-    verify: true
-    max_retries: 2
-  - get: L:INI_ATHR_ON
-    verify: true
-    max_retries: 2
-  - get: L:INI_AIRSPEED_IS_MANAGED
-    verify: true
-    max_retries: 3
-  - get: L:INI_HEADING_IS_MANAGED
-    verify: true
-    max_retries: 3
-  - get: L:INI_ALTITUDE_IS_MANAGED
-    verify: true
-    max_retries: 3
-  - get: L:INI_AIRSPEED_DIAL
-    verify: true
-    eps: 0.5
-    max_retries: 4
-    verify_ms: 150
-  - get: L:INI_HEADING_DIAL
-    verify: true
-    eps: 0.5
-    max_retries: 4
-    verify_ms: 150
-  - get: L:INI_ALTITUDE_DIAL
-    verify: true
-    eps: 50
-    max_retries: 4
-    verify_ms: 150
-  - get: L:INI_VS_DIAL
-    verify: true
-    eps: 50
-    max_retries: 4
-    verify_ms: 150
-  - get: L:INI_FCU_ALTITUDE_STEP
-    verify: true
-  - get: L:INI_FCU_HDG_TRK_MODE
-    verify: true
-  - get: L:INI_FCU_LOC_BUTTON
-    verify: true
-  - get: L:INI_FCU_APPR_BUTTON
-    verify: true
-
-  # ======================== EFIS / BARO ========================
-  - get: A:KOHLSMAN SETTING MB:1, Millibars
-    set: "`1 ${Math.round(value * 16)} (>K:2:KOHLSMAN_SET)`"
-    eps: 0.25
-    verify: true
-  - get: L:INI_EFIS_CPT_ND_MODE
-    verify: true
-    max_retries: 5
-    verify_ms: 150
-  - get: L:INI_EFIS_CPT_ND_RANGE
-    verify: true
-    max_retries: 6
-    verify_ms: 150
-  - get: L:INI_EFIS_CPT_FD_BUTTON
-    verify: true
-  - get: L:INI_EFIS_CPT_LS_BUTTON
-    verify: true
-
-  # ======================== OVERHEAD / LIGHTS / SYSTEMS ========================
-  - get: L:INI_BATTERY_1_SWITCH
-    verify: true
-  - get: L:INI_BATTERY_2_SWITCH
-    verify: true
-  - get: L:INI_BATTERY_EMER1_SWITCH
-    verify: true
-  - get: L:INI_BATTERY_EMER2_SWITCH
-    verify: true
-  - get: L:INI_EXT_PWR_1_SWITCH
-    verify: true
-  - get: L:INI_EXT_PWR_2_SWITCH
-    verify: true
-  - get: L:INI_APU_MASTER_SWITCH
-    verify: true
-  - get: L:INI_APU_START_BUTTON
-    verify: true
-  - get: L:INI_APU_BLEED_SWITCH
-    verify: true
-  - get: L:INI_PACK_1_SWITCH
-    verify: true
-  - get: L:INI_PACK_2_SWITCH
-    verify: true
-  - get: L:INI_LIGHTS_BEACON
-    verify: true
-  - get: L:INI_LIGHTS_STROBE
-    verify: true
-  - get: L:INI_LIGHTS_NAV
-    verify: true
-  - get: L:INI_LIGHTS_LANDING
-    verify: true
-  - get: L:INI_LIGHTS_NOSE
-    verify: true
-  - get: L:INI_LIGHTS_WING
-    verify: true
-  - get: L:INI_SEATBELTS_SWITCH
-    verify: true
-  - get: L:INI_NO_SMOKING_SWITCH
-    verify: true
-
-  # ======================== PEDESTAL / ENGINES / RADIOS / ECAM ========================
-  - get: L:INI_ENG_MASTER_1
-    verify: true
-  - get: L:INI_ENG_MASTER_2
-    verify: true
-  - get: L:INI_ENG_MODE_SELECTOR
-    verify: true
-    max_retries: 3
-  - get: A:BRAKE PARKING POSITION, Bool
-    set: (>K:PARKING_BRAKE_SET)
-    verify: true
-  - get: L:INI_AUTOBRAKE_MODE
-    verify: true
-    max_retries: 4
-  - get: A:COM ACTIVE FREQUENCY:1, Hz
-    set: (>K:COM_RADIO_SET_HZ)
-    eps: 1000
-    verify: true
-  - get: A:COM STANDBY FREQUENCY:1, Hz
-    set: (>K:COM_STBY_RADIO_SET_HZ)
-    eps: 1000
-    verify: true
-  - get: A:COM ACTIVE FREQUENCY:2, Hz
-    set: (>K:COM2_RADIO_SET_HZ)
-    eps: 1000
-    verify: true
-  - get: A:COM STANDBY FREQUENCY:2, Hz
-    set: (>K:COM2_STBY_RADIO_SET_HZ)
-    eps: 1000
-    verify: true
-  - get: A:TRANSPONDER CODE:1, BCO16
-    set: (>K:XPNDR_SET)
-    verify: true
-  - get: L:INI_TCAS_MODE
-    verify: true
-    max_retries: 3
-  - get: L:INI_ECAM_PAGE
-    verify: true
-  - get: L:INI_ECAM_CL_OPEN
-    verify: true
+  # FCU Managed/Selected mode buttons & rotary commands
+  - get: L:INI_FCU_MANAGED_SPEED_BUTTON
+    set: "value == 1 ? '1 (>L:INI_FCU_MANAGED_SPEED_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_FCU_SELECTED_SPEED_BUTTON
+    set: "value == 1 ? '1 (>L:INI_FCU_SELECTED_SPEED_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_FCU_MANAGED_HEADING_BUTTON
+    set: "value == 1 ? '1 (>L:INI_FCU_MANAGED_HEADING_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_FCU_SELECTED_HEADING_BUTTON
+    set: "value == 1 ? '1 (>L:INI_FCU_SELECTED_HEADING_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_FCU_ALTITUDE_PUSH_COMMAND
+    set: "value == 1 ? '1 (>L:INI_FCU_ALTITUDE_PUSH_COMMAND)' : ''"
+    verify: false
+  - get: L:INI_FCU_ALTITUDE_PULL_COMMAND
+    set: "value == 1 ? '1 (>L:INI_FCU_ALTITUDE_PULL_COMMAND)' : ''"
+    verify: false
+  - get: L:INI_FCU_ALTITUDE_MODE_COMMAND
+    set: "value == 1 ? '1 (>L:INI_FCU_ALTITUDE_MODE_COMMAND)' : ''"
+    verify: false
+  - get: L:INI_FCU_HDG_VS_COMMAND
+    set: "value == 1 ? '1 (>L:INI_FCU_HDG_VS_COMMAND)' : ''"
+    verify: false
+  - get: L:INI_AP1_BUTTON
+    set: "value == 1 ? '1 (>L:INI_AP1_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_AP2_BUTTON
+    set: "value == 1 ? '1 (>L:INI_AP2_BUTTON)' : ''"
+    verify: false
+  - get: L:INI_ECAM_CHECKLIST_LEFT
+    set: "value == 1 ? '1 (>L:INI_ECAM_CHECKLIST_LEFT)' : ''"
+    verify: false
+  - get: L:INI_ECAM_CHECKLIST_RIGHT
+    set: "value == 1 ? '1 (>L:INI_ECAM_CHECKLIST_RIGHT)' : ''"
+    verify: false

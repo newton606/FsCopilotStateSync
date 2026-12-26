@@ -208,6 +208,69 @@ public class FbwDualControlServiceTests
         Assert.True(slaveSwitch.IsMaster);
         Assert.False(masterSwitch.IsMaster);
     }
+
+    [Fact]
+    public void FenixMsfs2024Fallback_ReadsYokeSimVars_AutoSyncsEnable_DoesNotZeroLockHost_AndWiresCockpitPriorityPb()
+    {
+        var time = new FakeTimeProvider();
+        var scheduler = new ManualScheduler(time);
+        var bus = new InMemoryNetworkBus(startConnected: false);
+        var masterSim = new FakeSimClient();
+        var slaveSim = new FakeSimClient();
+
+        using var masterSwitch = new MasterSwitch(masterSim, bus.MasterNet);
+        using var slaveSwitch = new MasterSwitch(slaveSim, bus.SlaveNet);
+        slaveSwitch.Join();
+
+        var opts = new FbwDualInputOptions
+        {
+            Deadzone = 0.05,
+            SendInterval = TimeSpan.Zero,
+            TimeProvider = time,
+            Scheduler = scheduler
+        };
+
+        using var masterFbw = new FbwDualControlService(masterSim, bus.MasterNet, masterSwitch, opts);
+        using var slaveFbw = new FbwDualControlService(slaveSim, bus.SlaveNet, slaveSwitch, opts);
+
+        masterSim.EmitAircraft("FNX_32X");
+        slaveSim.EmitAircraft("FNX_32X");
+        bus.ConnectBoth();
+
+        // Host enables FBW Dual-Input -> automatically enables on Slave too!
+        masterFbw.SetEnabled(true);
+        Assert.True(masterFbw.CurrentStatus.IsEnabled);
+        Assert.True(slaveFbw.CurrentStatus.IsEnabled);
+
+        // No masked axis events fired (MSFS 2024 native bindings) and Slave is neutral ->
+        // Host MUST NOT spam TransmitAxis(0,0,0) and zero-lock Host's native stick!
+        masterSim.TransmittedAxes.Clear();
+        slaveFbw.Tick();
+        masterFbw.Tick();
+        Assert.Empty(masterSim.TransmittedAxes);
+
+        // Now Slave deflects stick via A:YOKE Y POSITION = -0.5 (+0.5 in AXIS_ELEVATOR_SET polarity)
+        // while Host deflects A:YOKE Y POSITION = -0.2 (+0.2) -> Dual Input sums to +0.7!
+        masterSim.EmitVar(FbwDualControlService.YokePitchSimVar, -0.2);
+        slaveSim.EmitVar(FbwDualControlService.YokePitchSimVar, -0.5);
+
+        slaveFbw.Tick();
+        masterFbw.Tick();
+
+        Assert.True(masterFbw.CurrentStatus.DualInputActive);
+        // With Deadzone=0.05 rescaling: (0.2-0.05)/0.95 + (0.5-0.05)/0.95 = 0.6316
+        var elevOut = masterSim.TransmittedAxes.Last(a => a.EventName == FbwDualControlService.ElevatorAxisEvent).Value16k;
+        Assert.InRange(AxisSample.From16k(elevOut), 0.62, 0.64);
+
+        // Slave presses Fenix cockpit FO red Sidestick Priority PB (odd counter = pressed) -> PRIORITY RIGHT!
+        slaveSim.EmitVar(FbwDualControlService.FenixFoPriorityPb, 1);
+        slaveFbw.Tick();
+        masterFbw.Tick();
+        Assert.Equal(SidestickPriority.FirstOfficer, masterFbw.CurrentStatus.Priority);
+        // FO-only with Deadzone=0.05: (0.5-0.05)/0.95 = 0.4737
+        var foOnly = masterSim.TransmittedAxes.Last(a => a.EventName == FbwDualControlService.ElevatorAxisEvent).Value16k;
+        Assert.InRange(AxisSample.From16k(foOnly), 0.46, 0.48);
+    }
 }
 
 public class FenixA320SyncServiceTests
@@ -235,7 +298,7 @@ public class FenixA320SyncServiceTests
             var opts = new FenixA320SyncOptions
             {
                 FcuDigestDebounce = TimeSpan.FromMilliseconds(150),
-                CircuitBreakers = ["L:S_OH_CB_ELAC1", "L:S_OH_CB_FMGC1", "L:S_OH_CB_ADIRU1"],
+                CircuitBreakers = ["L:E_CB_49VU_A01", "L:E_CB_49VU_B02", "L:E_CB_49VU_F06"],
                 TimeProvider = Time,
                 Scheduler = Scheduler
             };
@@ -258,35 +321,43 @@ public class FenixA320SyncServiceTests
     {
         using var fx = new DualFenixFixture();
 
-        fx.MasterSim.EmitAircraft("FNX_320_CFM");
-        fx.SlaveSim.EmitAircraft("FNX_320_CFM");
+        // Exact MSFS 2024 SimObject name "FNX_32X" must activate FenixA320SyncService
+        Assert.True(FenixA320Vars.DefaultCircuitBreakers.Length >= 300);
+        Assert.Contains("L:E_CB_49VU_A01", FenixA320Vars.DefaultCircuitBreakers);
+
+        fx.MasterSim.EmitAircraft("FNX_32X");
+        fx.SlaveSim.EmitAircraft("FNX_32X");
         Assert.True(fx.MasterFenix.CurrentStatus.IsFenixActive);
 
         // Baseline: all breakers pushed in (0) -> zero traffic
-        fx.MasterSim.EmitVar("L:S_OH_CB_ELAC1", 0);
-        fx.MasterSim.EmitVar("L:S_OH_CB_FMGC1", 0);
-        fx.MasterSim.EmitVar("L:S_OH_CB_ADIRU1", 0);
-        fx.SlaveSim.EmitVar("L:S_OH_CB_ELAC1", 0);
-        fx.SlaveSim.EmitVar("L:S_OH_CB_FMGC1", 0);
-        fx.SlaveSim.EmitVar("L:S_OH_CB_ADIRU1", 0);
+        fx.MasterSim.EmitVar("L:E_CB_49VU_A01", 0);
+        fx.MasterSim.EmitVar("L:E_CB_49VU_B02", 0);
+        fx.MasterSim.EmitVar("L:E_CB_49VU_F06", 0);
+        fx.SlaveSim.EmitVar("L:E_CB_49VU_A01", 0);
+        fx.SlaveSim.EmitVar("L:E_CB_49VU_B02", 0);
+        fx.SlaveSim.EmitVar("L:E_CB_49VU_F06", 0);
 
-        // Master pulls ELAC1 before Slave connects
-        fx.MasterSim.EmitVar("L:S_OH_CB_ELAC1", 1);
-        fx.SlaveSim.ExecutedExpressions.Clear();
+        // Master pulls A01 before Slave connects
+        fx.MasterSim.EmitVar("L:E_CB_49VU_A01", 1);
+        fx.SlaveSim.SetCalls.Clear();
 
-        // Connect -> Master sends sparse breaker snapshot; Slave ONLY pulls ELAC1 (skips FMGC1 & ADIRU1 which are already 0!)
+        // Connect -> Master sends sparse breaker snapshot; Slave ONLY pulls A01 via direct SetLVar
         fx.Bus.ConnectBoth();
-        Assert.Equal(["1 (>L:S_OH_CB_ELAC1)"], fx.SlaveSim.ExecutedExpressions);
+        Assert.Single(fx.SlaveSim.SetCalls);
+        Assert.Equal("L:E_CB_49VU_A01", fx.SlaveSim.SetCalls[0].Name);
+        Assert.True(StateValueComparer.AreEqual(fx.SlaveSim.SetCalls[0].Values[0], 1));
 
-        // Simulate Slave sim reflecting ELAC1=1 -> echo suppressed (Master must NOT receive duplicate write)
-        fx.MasterSim.ExecutedExpressions.Clear();
-        fx.SlaveSim.EmitVar("L:S_OH_CB_ELAC1", 1);
-        Assert.Empty(fx.MasterSim.ExecutedExpressions);
+        // Simulate Slave sim reflecting A01=1 -> echo suppressed (Master must NOT receive duplicate write)
+        fx.MasterSim.SetCalls.Clear();
+        fx.SlaveSim.EmitVar("L:E_CB_49VU_A01", 1);
+        Assert.Empty(fx.MasterSim.SetCalls);
         Assert.Equal(1, fx.SlaveFenix.CurrentStatus.PulledBreakerCount);
 
-        // Slave pulls FMGC1 -> syncs bidirectionally to Master!
-        fx.SlaveSim.EmitVar("L:S_OH_CB_FMGC1", 1);
-        Assert.Equal(["1 (>L:S_OH_CB_FMGC1)"], fx.MasterSim.ExecutedExpressions);
+        // Slave pulls B02 -> syncs bidirectionally to Master via direct SetLVar!
+        fx.SlaveSim.EmitVar("L:E_CB_49VU_B02", 1);
+        Assert.Single(fx.MasterSim.SetCalls);
+        Assert.Equal("L:E_CB_49VU_B02", fx.MasterSim.SetCalls[0].Name);
+        Assert.True(StateValueComparer.AreEqual(fx.MasterSim.SetCalls[0].Values[0], 1));
 
         // FCU Managed/Selected verification
         fx.MasterSim.EmitVar(FenixA320Vars.HeadingManaged, 1);

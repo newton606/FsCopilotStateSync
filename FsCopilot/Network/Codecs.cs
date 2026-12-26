@@ -32,9 +32,16 @@ internal sealed class Codecs
 
         _byId.Add(adapter);
         _idByType.Add(t, (byte)id);
-        
-        Schema += SchemaFor<TPacket>();
+
+        Schema = CombineSchema(Schema, SchemaFor<TPacket>());
         return this;
+    }
+
+    private static string CombineSchema(string current, string next)
+    {
+        var input = string.IsNullOrEmpty(current) ? next : $"{current}|{next}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(input));
+        return Convert.ToHexString(hash); // Always 64 hex chars (fits safely inside LiteNetLib's 576B initial MTU)
     }
 
     private bool TryGet<TPacket>(out byte id, [MaybeNullWhen(false)] out IPacketCodecAdapter codec)

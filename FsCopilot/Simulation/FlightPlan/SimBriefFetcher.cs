@@ -8,7 +8,7 @@ public interface ISimBriefFetcher
     Task<SharedFlightPlanPacket?> FetchAsync(string userOrPilotId, CancellationToken ct);
 }
 
-public sealed record SimBriefFileLinks(string? PmdgRteUrl, string? PmdgWxUrl, string? MsfsPlnUrl);
+public sealed record SimBriefFileLinks(string? PmdgRteUrl, string? PmdgWxUrl, string? MsfsPlnUrl, string? IniA350FplUrl = null);
 
 /// <summary>
 /// Fetches the latest active SimBrief OFP JSON plus PMDG .rte/.wx and MSFS .pln downloads
@@ -62,18 +62,20 @@ public sealed class SimBriefFetcher : ISimBriefFetcher, IDisposable
         var parsed = ParseOfpJson(json, trimmed, out var links);
         if (parsed is null) return null;
 
-        // Download PMDG .rte, .wx, and MSFS .pln payloads concurrently
+        // Download PMDG .rte, .wx, MSFS .pln, and iniBuilds A350 .fpl payloads concurrently
         var rteTask = DownloadOptionalTextAsync(links.PmdgRteUrl, ct);
         var wxTask = DownloadOptionalTextAsync(links.PmdgWxUrl, ct);
         var plnTask = DownloadOptionalTextAsync(links.MsfsPlnUrl, ct);
+        var a350Task = DownloadOptionalTextAsync(links.IniA350FplUrl, ct);
 
-        await Task.WhenAll(rteTask, wxTask, plnTask).ConfigureAwait(false);
+        await Task.WhenAll(rteTask, wxTask, plnTask, a350Task).ConfigureAwait(false);
 
         return parsed with
         {
             PmdgRteContent = rteTask.Result,
             PmdgWxContent = wxTask.Result,
-            MsfsPlnContent = plnTask.Result
+            MsfsPlnContent = plnTask.Result,
+            IniA350FplContent = a350Task.Result
         };
     }
 
@@ -112,21 +114,26 @@ public sealed class SimBriefFetcher : ISimBriefFetcher, IDisposable
             var fuelKg = isLbs ? (int)Math.Round(rawFuel * LbsToKg) : rawFuel;
             var zfwKg = isLbs ? (int)Math.Round(rawZfw * LbsToKg) : rawZfw;
 
-            var coRoute = SanitizeCoRoute($"{origin}{dest}01");
+            // Use standard 8-char CO RTE name (e.g. EDDSEDSB) matching PMDG 777 ROUTES convention
+            var coRoute = SanitizeCoRoute($"{origin}{dest}");
 
             // Extract download URLs from `files.directory` + `fms_downloads.<key>.link`
+            // SimBrief uses `pmr` for PMDG Flightplan (.rte), `pmw` for PMDG Wind Uplink (.wx),
+            // `ina` for iniBuilds A350 (.fpl), and `m24`/`mfs` for MSFS (.pln).
             var baseDir = GetNestedString(root, "files", "directory");
             if (!string.IsNullOrWhiteSpace(baseDir))
             {
                 if (!baseDir.EndsWith('/')) baseDir += "/";
-                var pmdLink = GetDownloadLink(root, "pmd");
+                var pmdLink = GetDownloadLink(root, "pmr") ?? GetDownloadLink(root, "pmd");
                 var pmwLink = GetDownloadLink(root, "pmw");
-                var mfsLink = GetDownloadLink(root, "mfs") ?? GetDownloadLink(root, "fs2020");
+                var mfsLink = GetDownloadLink(root, "m24") ?? GetDownloadLink(root, "mfs") ?? GetDownloadLink(root, "fs2020");
+                var inaLink = GetDownloadLink(root, "ina") ?? GetDownloadLink(root, "inb");
 
                 links = new(
                     CombineUrl(baseDir, pmdLink),
                     CombineUrl(baseDir, pmwLink),
-                    CombineUrl(baseDir, mfsLink));
+                    CombineUrl(baseDir, mfsLink),
+                    CombineUrl(baseDir, inaLink));
             }
 
             return new SharedFlightPlanPacket(

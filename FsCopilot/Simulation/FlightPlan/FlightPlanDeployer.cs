@@ -12,14 +12,21 @@ public sealed class FlightPlanDeployer
 {
     private readonly PmdgOptionsManager _pmdgOptions;
     private readonly string _plnOutputDirectory;
+    private readonly IReadOnlyList<string> _wasmRoots;
 
-    public FlightPlanDeployer(PmdgOptionsManager pmdgOptions, string? plnOutputDirectory = null)
+    public FlightPlanDeployer(
+        PmdgOptionsManager pmdgOptions,
+        string? plnOutputDirectory = null,
+        IEnumerable<string>? wasmRoots = null)
     {
         _pmdgOptions = pmdgOptions;
         _plnOutputDirectory = plnOutputDirectory ?? Path.Combine(
             Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "FsCopilot",
             "FlightPlans");
+        _wasmRoots = wasmRoots is not null
+            ? wasmRoots.ToArray()
+            : PmdgOptionsManager.GetDefaultSearchRoots();
     }
 
     public FlightPlanDeploymentResult Deploy(
@@ -29,7 +36,19 @@ public sealed class FlightPlanDeployer
         bool autoLoadNativePln = true)
     {
         var coRoute = SimBriefFetcher.SanitizeCoRoute(plan.CoRouteName);
-        var pmdgUpdated = DeployPmdgFiles(plan, coRoute);
+
+        var isPmdg = string.IsNullOrWhiteSpace(currentAircraft) || IsPmdgAircraft(currentAircraft);
+        var isA350 = IsIniA350Aircraft(currentAircraft);
+
+        var pmdgUpdated = 0;
+        var pmdgRteWritten = false;
+        if (isPmdg)
+            pmdgUpdated = DeployPmdgFiles(plan, coRoute, out pmdgRteWritten);
+
+        var iniA350Written = false;
+        if (isA350)
+            iniA350Written = DeployIniA350File(plan, coRoute);
+
         var savedPln = SaveMsfsPln(plan, coRoute);
 
         var loadedViaSimConnect = false;
@@ -45,8 +64,17 @@ public sealed class FlightPlanDeployer
             }
         }
 
-        return new(pmdgUpdated, savedPln, loadedViaSimConnect);
+        return new(pmdgUpdated, savedPln, loadedViaSimConnect, pmdgRteWritten, iniA350Written);
     }
+
+    public static bool IsPmdgAircraft(string aircraft) =>
+        !string.IsNullOrWhiteSpace(aircraft) &&
+        aircraft.Contains("PMDG", StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsIniA350Aircraft(string aircraft) =>
+        !string.IsNullOrWhiteSpace(aircraft) &&
+        (aircraft.Equals("A350", StringComparison.OrdinalIgnoreCase) ||
+         aircraft.Contains("A350", StringComparison.OrdinalIgnoreCase));
 
     public static bool IsNativeMsfsFlightPlanAircraft(string aircraft)
     {
@@ -57,14 +85,20 @@ public sealed class FlightPlanDeployer
             aircraft.Contains("PMDG", StringComparison.OrdinalIgnoreCase) ||
             aircraft.Contains("FNX", StringComparison.OrdinalIgnoreCase) ||
             aircraft.Contains("Fenix", StringComparison.OrdinalIgnoreCase) ||
-            (aircraft.Contains("A350", StringComparison.OrdinalIgnoreCase) &&
-             aircraft.Contains("ini", StringComparison.OrdinalIgnoreCase));
+            aircraft.Contains("A350", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("A340", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("A380", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("FSLabs", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("MD-11", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("MD11", StringComparison.OrdinalIgnoreCase) ||
+            aircraft.Contains("iFly", StringComparison.OrdinalIgnoreCase);
 
         return !isCustomFmc;
     }
 
-    private int DeployPmdgFiles(SharedFlightPlanPacket plan, string coRoute)
+    private int DeployPmdgFiles(SharedFlightPlanPacket plan, string coRoute, out bool rteWritten)
     {
+        rteWritten = false;
         if (string.IsNullOrWhiteSpace(plan.PmdgRteContent) && string.IsNullOrWhiteSpace(plan.PmdgWxContent))
             return 0;
 
@@ -86,6 +120,7 @@ public sealed class FlightPlanDeployer
                     Directory.CreateDirectory(fpDir);
                     var rtePath = Path.Combine(fpDir, $"{coRoute}.rte");
                     File.WriteAllText(rtePath, plan.PmdgRteContent, utf8NoBom);
+                    rteWritten = true;
                     wroteAny = true;
                 }
 
@@ -108,9 +143,45 @@ public sealed class FlightPlanDeployer
         }
 
         if (updated > 0)
-            Log.Information("[FlightPlan] Deployed PMDG {CoRoute}.rte to {Count} PMDG 777 variant(s)", coRoute, updated);
+        {
+            Log.Information("[FlightPlan] Deployed PMDG {Kind} ({CoRoute}) to {Count} PMDG 777 variant(s)",
+                rteWritten ? ".rte/.wx" : ".wx", coRoute, updated);
+        }
 
         return updated;
+    }
+
+    private bool DeployIniA350File(SharedFlightPlanPacket plan, string coRoute)
+    {
+        if (string.IsNullOrWhiteSpace(plan.IniA350FplContent))
+            return false;
+
+        var utf8NoBom = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false);
+        var wrote = false;
+
+        foreach (var root in _wasmRoots)
+        {
+            if (string.IsNullOrWhiteSpace(root) || !Directory.Exists(root)) continue;
+
+            var a350Work = Path.Combine(root, "inibuilds-aircraft-a350", "work");
+            if (!Directory.Exists(a350Work)) continue;
+
+            try
+            {
+                var fpDir = Path.Combine(a350Work, "flightplans");
+                Directory.CreateDirectory(fpDir);
+                var fplPath = Path.Combine(fpDir, $"{coRoute}_INA.fpl");
+                File.WriteAllText(fplPath, plan.IniA350FplContent, utf8NoBom);
+                wrote = true;
+                Log.Information("[FlightPlan] Deployed iniBuilds A350 route to {Path}", fplPath);
+            }
+            catch (Exception e)
+            {
+                Log.Warning(e, "[FlightPlan] Failed to write iniBuilds A350 .fpl into {WorkDir}", a350Work);
+            }
+        }
+
+        return wrote;
     }
 
     private string? SaveMsfsPln(SharedFlightPlanPacket plan, string coRoute)

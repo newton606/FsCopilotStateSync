@@ -5,35 +5,47 @@ using Network;
 
 public static class IniA350Vars
 {
-    // Core FCU Managed / Selected mode & target LVars (iniBuilds A350)
-    public const string AirspeedManaged = "L:INI_AIRSPEED_IS_MANAGED";
-    public const string HeadingManaged = "L:INI_HEADING_IS_MANAGED";
-    public const string AltitudeManaged = "L:INI_ALTITUDE_IS_MANAGED";
+    // Core FCU Managed / Selected indicators & target LVars (verified from inibuilds-A350.wasm)
+    public const string AirspeedManaged = "L:INI_FCU_SPD_DOT";
+    public const string HeadingManaged = "L:INI_FCU_HDG_DOT";
+    public const string AltitudeManaged = "L:INI_FCU_ALT_DOT";
     public const string FcuSelectedSpeed = "L:INI_AIRSPEED_DIAL";
     public const string FcuSelectedHeading = "L:INI_HEADING_DIAL";
     public const string FcuSelectedAltitude = "L:INI_ALTITUDE_DIAL";
-    public const string FcuSelectedVs = "L:INI_VS_DIAL";
-    public const string FcuAltitudeStep = "L:INI_FCU_ALTITUDE_STEP";
-    public const string FcuHdgTrkMode = "L:INI_FCU_HDG_TRK_MODE";
+    public const string FcuSelectedVs = "L:INI_VVI_DIAL";
+    public const string FcuAltitudeStep = "L:INI_ALTITUDE_STATE";
+    public const string FcuHdgTrkMode = "L:INI_FPA";
     public const string Ap1Active = "L:INI_AP1_ON";
     public const string Ap2Active = "L:INI_AP2_ON";
-    public const string AthrActive = "L:INI_ATHR_ON";
+    public const string AthrActive = "L:INI_ATHR_LIGHT";
 
-    // ECAM / Electronic Checklist (C/L) & OIS Display context
-    public const string EcamPage = "L:INI_ECAM_PAGE";
-    public const string EcamChecklistOpen = "L:INI_ECAM_CL_OPEN";
-    public const string OisPage = "L:INI_OIS_PAGE";
+    // ECAM / Electronic Checklist (C/L) & OIS Display context (verified from A350_Interior.behavior.xml)
+    public const string EcamPage = "L:INI_ECAM_ACTIVE_PAGE";
+    public const string EcamChecklistOpen = "L:INI_ECAM_CHECKLIST_LEFT";
+    public const string OisPage = "L:INI_OIS_AVNCS_EFB_LEFT";
 
-    // Slave OIS ground automation conflict-guard LVars
-    public const string OisAutoGsxBoarding = "L:INI_OIS_GSX_AUTO_BOARDING";
-    public const string OisAutoGsxRefuel = "L:INI_OIS_GSX_AUTO_REFUEL";
-    public const string OisAutoGsxCatering = "L:INI_OIS_GSX_AUTO_CATERING";
+    // Real Slave OIS GSX auto-integration conflict-guard LVars (verified from inibuilds-aircraft-a350/html_ui)
+    public const string OisGsxIntegEnabled = "L:INI_GSX_INTEG_ENABLED";
+    public const string OisAutoGsxBoarding = "L:INI_GSX_BOARDING_REFUEL";
+    public const string OisAutoGsxRefuel = "L:INI_GSX_REFUELING_AUTO";
+    public const string OisAutoGsxCatering = "L:INI_GSX_CATERING_AUTO";
+    public const string OisAutoGsxDeboarding = "L:INI_GSX_DEBOARDING_AUTO";
+    public const string OisAutoGsxPushback = "L:INI_GSX_PUSHBACK_AUTO";
+    public const string OisAutoGsxJetways = "L:INI_GSX_JETWAYS_AUTO";
+    public const string OisAutoGsxChocks = "L:INI_GSX_CHOCKS_AUTO";
+    public const string OisAutoGsxGpu = "L:INI_GSX_GPU_AUTO";
 
     public static readonly string[] SlaveOisGuardVars =
     [
+        OisGsxIntegEnabled,
         OisAutoGsxBoarding,
         OisAutoGsxRefuel,
-        OisAutoGsxCatering
+        OisAutoGsxCatering,
+        OisAutoGsxDeboarding,
+        OisAutoGsxPushback,
+        OisAutoGsxJetways,
+        OisAutoGsxChocks,
+        OisAutoGsxGpu
     ];
 }
 
@@ -42,10 +54,10 @@ public sealed record IniA350SyncOptions
     public static readonly IniA350SyncOptions Default = new();
 
     public Func<string, bool> AircraftMatcher { get; init; } = name =>
-        name.Contains("A350", StringComparison.OrdinalIgnoreCase) &&
-        (name.Contains("ini", StringComparison.OrdinalIgnoreCase) ||
-         name.Contains("350-900", StringComparison.OrdinalIgnoreCase) ||
-         name.Contains("350-1000", StringComparison.OrdinalIgnoreCase));
+        name.Equals("A350", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("A350", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("350-900", StringComparison.OrdinalIgnoreCase) ||
+        name.Contains("350-1000", StringComparison.OrdinalIgnoreCase);
 
     public TimeSpan FcuDigestDebounce { get; init; } = TimeSpan.FromMilliseconds(200);
 
@@ -332,7 +344,7 @@ public sealed class IniA350SyncService : IDisposable
 
         Log.Information("[IniA350] Applying Slave OIS auto-GSX guards");
         foreach (var guardVar in IniA350Vars.SlaveOisGuardVars)
-            _sim.Execute($"0 (>{guardVar})");
+            _sim.Set(guardVar, "Number", [0.0]);
     }
 
     private void RestoreSlaveOisGuards()
@@ -349,10 +361,7 @@ public sealed class IniA350SyncService : IDisposable
 
         Log.Information("[IniA350] Restoring Slave OIS auto-GSX flags ({Count} vars)", toRestore.Length);
         foreach (var (name, value) in toRestore)
-        {
-            var formatted = value.ToString("G15", System.Globalization.CultureInfo.InvariantCulture);
-            _sim.Execute($"{formatted} (>{name})");
-        }
+            _sim.Set(name, "Number", [value]);
     }
 
     private void BroadcastAllMasterState()

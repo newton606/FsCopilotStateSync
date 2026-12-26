@@ -385,4 +385,115 @@ public class CoordinatorStateSyncTests
         Assert.Contains("0 (>K:PILOT_TRANSMITTER_SET)", fx.SlaveSim.ExecutedExpressions);
         Assert.Contains("0 (>K:COPILOT_TRANSMITTER_SET)", fx.SlaveSim.ExecutedExpressions);
     }
+
+    [Fact]
+    public void PmdgRotorBrakeSwitch_SyncsRepeatedFirstAndSecondOperations_WithoutRetryDoubleToggleOrNoOpEchoTrap()
+    {
+        using var fx = new DualPeerFixture();
+        // Matches real PMDG 777-300ER.yaml momentary/toggle ROTOR_BRAKE definitions
+        var defs = Definitions.FromLinks("PMDG 777-300ER", [
+            new Definition(
+                shared: true,
+                get: "L:switch_08_a",
+                set: "`${(() => {if (value > 0) return 1 + 800;return '';})()} (>K:ROTOR_BRAKE)`"),
+            new Definition(
+                shared: true,
+                get: "L:switch_09_a",
+                set: "901 (>K:ROTOR_BRAKE)")
+        ]);
+        fx.LoadBoth(defs);
+
+        // Both start at 0
+        fx.MasterSim.EmitVar("L:switch_08_a", 0);
+        fx.SlaveSim.EmitVar("L:switch_08_a", 0);
+        fx.MasterSim.EmitVar("L:switch_09_a", 0);
+        fx.SlaveSim.EmitVar("L:switch_09_a", 0);
+
+        var slaveToggleState = 0;
+        fx.SlaveSim.OnExecute = expr =>
+        {
+            if (expr == "901 (>K:ROTOR_BRAKE)")
+            {
+                slaveToggleState = slaveToggleState == 0 ? 100 : 0;
+                fx.SlaveSim.EmitVar("L:switch_09_a", slaveToggleState);
+            }
+            else if (expr == "801 (>K:ROTOR_BRAKE)")
+            {
+                // Momentary button: presses to 100 then springs back to 0
+                fx.SlaveSim.EmitVar("L:switch_08_a", 100);
+            }
+        };
+
+        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.MasterSim.ExecutedExpressions.Clear();
+
+        // 1st operation on Host: toggle switch 0 -> 100
+        fx.MasterSim.EmitVar("L:switch_09_a", 100);
+        Assert.Equal(100, slaveToggleState);
+        Assert.Single(fx.SlaveSim.ExecutedExpressions);
+
+        // Advance time past verify delay -> MUST NOT auto-retry ROTOR_BRAKE and toggle back!
+        fx.Scheduler.AdvanceBy(TimeSpan.FromSeconds(2));
+        Assert.Equal(100, slaveToggleState);
+        Assert.Single(fx.SlaveSim.ExecutedExpressions);
+
+        // 2nd operation on Host: toggle switch 100 -> 0 -> MUST sync cleanly!
+        fx.MasterSim.EmitVar("L:switch_09_a", 0);
+        Assert.Equal(0, slaveToggleState);
+        Assert.Equal(2, fx.SlaveSim.ExecutedExpressions.Count);
+
+        // Momentary pushbutton: press (100) then release (0 -> bare "(>K:ROTOR_BRAKE)" no-op)
+        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.MasterSim.EmitVar("L:switch_08_a", 100);
+        Assert.Equal(["801 (>K:ROTOR_BRAKE)"], fx.SlaveSim.ExecutedExpressions);
+
+        // Release to 0 -> must NOT execute bare "(>K:ROTOR_BRAKE)" and must NOT retry!
+        fx.MasterSim.EmitVar("L:switch_08_a", 0);
+        fx.Scheduler.AdvanceBy(TimeSpan.FromSeconds(1));
+        Assert.Equal(["801 (>K:ROTOR_BRAKE)"], fx.SlaveSim.ExecutedExpressions);
+        Assert.Equal(0, fx.SlaveCoord.CurrentSyncStatus.FailedConvergences);
+    }
+
+    [Fact]
+    public void PlainSharedLVar_UsesDirectSimConnectSet_AndJoinSnapshotIsDeduplicated()
+    {
+        using var fx = new DualPeerFixture(startConnected: false);
+        var defs = Definitions.FromLinks("FNX_32X", [
+            new Definition(shared: true, get: "L:S_OH_ELEC_BAT1"),
+            new Definition(shared: true, get: "L:N_HYD_PRESSURE_BRAKE_ACCU")
+        ]);
+        fx.LoadBoth(defs);
+
+        fx.MasterSim.EmitVar("L:S_OH_ELEC_BAT1", 1);
+        fx.SlaveSim.EmitVar("L:S_OH_ELEC_BAT1", 0);
+        fx.MasterSim.EmitVar("L:N_HYD_PRESSURE_BRAKE_ACCU", 2.6);
+        fx.SlaveSim.EmitVar("L:N_HYD_PRESSURE_BRAKE_ACCU", 2.5);
+
+        fx.SlaveSim.SetCalls.Clear();
+        fx.SlaveSim.ExecutedExpressions.Clear();
+
+        // Connect -> Master sends snapshot once (deduplicating OnPeersChanged + Slave's StateSnapshotRequest)
+        fx.Bus.ConnectBoth();
+
+        // Plain shared LVars MUST go via direct SimConnect SetCalls, NOT FSC_EXE ExecutedExpressions!
+        Assert.Empty(fx.SlaveSim.ExecutedExpressions);
+        var batSets = fx.SlaveSim.SetCalls.Where(c => c.Name == "L:S_OH_ELEC_BAT1").ToArray();
+        Assert.Single(batSets); // Applied ONCE, not duplicated by double snapshot!
+        Assert.True(StateValueComparer.AreEqual(batSets[0].Values[0], 1));
+
+        // Read-only telemetry L:N_* must NOT spam retries!
+        fx.Scheduler.AdvanceBy(TimeSpan.FromSeconds(2));
+        var hydSets = fx.SlaveSim.SetCalls.Where(c => c.Name == "L:N_HYD_PRESSURE_BRAKE_ACCU").ToArray();
+        Assert.Single(hydSets);
+    }
+
+    [Fact]
+    public void BuiltInA350Profile_LoadsCleanlyWithVerifiedLinks()
+    {
+        var defs = Definitions.Load("A350");
+        Assert.Equal("A350", defs.Name);
+        Assert.True(defs.Count >= 600, $"Expected >= 600 links in Definitions/A350.yaml, found {defs.Count}");
+        Assert.Contains(defs, d => d.Get == "L:INI_BATTERY_1_SWITCH");
+        Assert.Contains(defs, d => d.Get == "L:INI_FCU_ALTITUDE_PUSH_COMMAND");
+    }
 }

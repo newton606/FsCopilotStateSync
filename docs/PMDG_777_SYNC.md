@@ -43,3 +43,17 @@ Once enabled:
 ## 3. Tuning PMDG 777 YAML Profiles with Phase 1 Closed-Loop Controls
 
 See [Definitions/modules/PMDG_777_ECL.yaml](../Definitions/modules/PMDG_777_ECL.yaml) for a ready-to-customize template using Phase 1's optional per-link fields (`verify`, `max_retries`, `verify_ms`, `eps`) with PMDG's `>K:#69632+offset` custom events.
+
+> [!NOTE]
+> PMDG `ROTOR_BRAKE` toggle/momentary switches do **not** auto-retry by default (`verify: false`), preventing double-toggling or repeated button presses on momentary pushbuttons and CDU keys.
+
+---
+
+## 4. PMDG 777 Ground Equipment & Doors Sync
+
+Verified directly against `PMDG_777X_SDK.h`:
+
+- **SDK Exposure**: `PMDG_777X_Data` broadcasts read-only `WheelChocksSet` and `GroundConnAvailable` status flags, plus `EVT_DOOR_1L`–`EVT_DOOR_EE_ACCESS` door events. PMDG does **not** expose direct SimConnect events or writable LVars to spawn/toggle individual ground carts (GPU, ASU, ACU, stairs, catering, chocks).
+- **How to Sync PMDG Ground Equipment**: Operate ground connections and services via the **CDU (`MENU → FS ACTIONS → GROUND CONNECTIONS` / `GROUND SERVICES`)** — CDU key presses (`L:switch_328_a`–`L:switch_470_a`) sync directly between Host and Slave, so both aircraft spawn/connect the exact same ground equipment.
+- **Limitation**: Toggling ground equipment from the **PMDG Universal Flight Tablet (EFB)** (`PMDGTablet`) does not sync because the tablet runs isolated UI logic without firing CDU events or writable LVars.
+- **Alternative**: When both pilots have **GSX Pro**, use FS Copilot's Host → Slave **GSX Sync** for jetways, stairs, GPU, refueling, catering, and boarding.

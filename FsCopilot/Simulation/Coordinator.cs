@@ -24,6 +24,7 @@ public class Coordinator : IDisposable
     private string _currentProfileName = string.Empty;
     private bool _hasConnectedPeers;
     private DateTimeOffset _lastSnapshotRequestUtc = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastSnapshotSentUtc = DateTimeOffset.MinValue;
     private int _failedConvergences;
     private bool _isInSync = true;
     private DateTimeOffset? _lastSyncedUtc;
@@ -134,6 +135,7 @@ public class Coordinator : IDisposable
             _isInSync = true;
             _lastSyncedUtc = null;
             _lastSnapshotRequestUtc = DateTimeOffset.MinValue;
+            _lastSnapshotSentUtc = DateTimeOffset.MinValue;
 
             foreach (var i in definitions.Ignore) _ignore.Add(i);
 
@@ -181,26 +183,32 @@ public class Coordinator : IDisposable
 
     /// <summary>
     /// Broadcasts Master's current stateful variable snapshot in chunks.
+    /// Deduplicates rapid back-to-back triggers (e.g. peer connect + immediate slave snapshot request)
+    /// unless force is true.
     /// </summary>
-    public void SendFullSnapshot()
+    public void SendFullSnapshot(bool force = false)
     {
         if (!_masterSwitch.IsMaster) return;
 
         string profile;
         List<StateEntry> entries = [];
+        var now = _options.TimeProvider.GetUtcNow();
         lock (_stateLock)
         {
             profile = _currentProfileName;
             if (string.IsNullOrEmpty(profile)) return;
+            if (!force && now - _lastSnapshotSentUtc < _options.SnapshotMinInterval)
+                return;
 
             foreach (var link in _statefulByName.Values)
             {
                 if (link.TryGetCurrentValue(out var value))
                     entries.Add(new(link.Get, value));
             }
-        }
 
-        if (entries.Count == 0) return;
+            if (entries.Count == 0) return;
+            _lastSnapshotSentUtc = now;
+        }
 
         var chunkSize = Math.Max(1, _options.SnapshotChunkSize);
         var chunkCount = (entries.Count + chunkSize - 1) / chunkSize;
@@ -576,11 +584,17 @@ public class Coordinator : IDisposable
             link.ClearPendingTargetLocked();
         }
 
-        // 2. Arm value-aware echo suppression (for shared bidirectional vars)
+        // 2. Plan simulator actions first so pure no-op expressions (e.g. PMDG momentary button release
+        //    evaluating to bare "(>K:ROTOR_BRAKE)") never arm echo suppression or verification retries!
+        var actions = BuildLinkActions(link, remoteValue, currentSnapshot ?? remoteValue);
+        if (actions.Count == 0)
+            return false;
+
+        // 3. Arm value-aware echo suppression (for shared bidirectional vars)
         ArmEchoSuppression(link, remoteValue);
 
-        // 3. Register PendingTarget BEFORE executing so synchronous/fast intermediate readbacks
-        //    during ExecuteLinkDefinitions recognize they are part of active convergence.
+        // 4. Register PendingTarget BEFORE executing so synchronous/fast intermediate readbacks
+        //    during DispatchActions recognize they are part of active convergence.
         var shouldVerify = link.Verify && link.MaxRetries > 0;
         SingleAssignmentDisposable? verifyTimer = null;
         if (shouldVerify)
@@ -593,22 +607,10 @@ public class Coordinator : IDisposable
             }
         }
 
-        // 4. Execute write against simulator
-        var executed = ExecuteLinkDefinitions(link, remoteValue, currentSnapshot ?? remoteValue);
-        if (!executed)
-        {
-            if (shouldVerify)
-            {
-                lock (link.Gate)
-                {
-                    if (link.TargetGeneration == generation)
-                        link.ClearPendingTargetLocked();
-                }
-            }
-            return false;
-        }
+        // 5. Execute planned writes against simulator
+        DispatchActions(actions);
 
-        // 5. Arm verification timer if target hasn't already converged synchronously during execution
+        // 6. Arm verification timer if target hasn't already converged synchronously during execution
         if (shouldVerify && verifyTimer is not null)
         {
             bool stillPending;
@@ -642,9 +644,11 @@ public class Coordinator : IDisposable
             _echoSuppressor.ExpectAny(link.Get, _options.EchoSuppressTtl);
     }
 
-    private bool ExecuteLinkDefinitions(VariableLink link, object targetValue, object currentValue)
+    private readonly record struct PlannedAction(bool IsSet, string TargetOrExpr, string? Units, object[]? Values);
+
+    private static List<PlannedAction> BuildLinkActions(VariableLink link, object targetValue, object currentValue)
     {
-        var executedAny = false;
+        var actions = new List<PlannedAction>(link.Definitions.Length);
 
         foreach (var def in link.Definitions)
         {
@@ -652,30 +656,65 @@ public class Coordinator : IDisposable
             {
                 var set = def.ParseSet(targetValue, currentValue, out var units, out var values);
                 if (values.Length == 0) continue;
-                _sim.Set(set, units, values);
-                executedAny = true;
+                actions.Add(new(true, set, units, values));
+            }
+            else if (def.UsesDirectLVarWrite)
+            {
+                // Route plain shared LVar writes via SimConnect SetDataOnSimObject instead of
+                // the single-slot FSC_EXE ClientData buffer so burst snapshots (e.g. Fenix 800+ vars)
+                // apply atomically without overwriting one another.
+                actions.Add(new(true, link.Get, link.Units, [targetValue]));
             }
             else
             {
                 var expression = def.Set(targetValue, currentValue);
-                if (string.IsNullOrWhiteSpace(expression)) continue;
+                if (IsNoOpExpression(expression)) continue;
 
                 if (expression.Contains(">K:#", StringComparison.Ordinal))
                 {
                     var set = def.ParseSet(targetValue, currentValue, out var units, out var values);
                     if (values.Length == 0) continue;
-                    _sim.Set(set, units, values);
-                    executedAny = true;
+                    actions.Add(new(true, set, units, values));
                 }
                 else
                 {
-                    _sim.Execute(expression);
-                    executedAny = true;
+                    actions.Add(new(false, expression, null, null));
                 }
             }
         }
 
-        return executedAny;
+        return actions;
+    }
+
+    private void DispatchActions(List<PlannedAction> actions)
+    {
+        foreach (var a in actions)
+        {
+            if (a.IsSet)
+                _sim.Set(a.TargetOrExpr, a.Units, a.Values!);
+            else
+                _sim.Execute(a.TargetOrExpr);
+        }
+    }
+
+    internal static bool IsNoOpExpression(string? expression)
+    {
+        if (string.IsNullOrWhiteSpace(expression)) return true;
+
+        var trimmed = expression.Trim();
+        // Catch JS template no-ops like "`${(value == 100) ? 32801 : ''} (>K:ROTOR_BRAKE)`" -> "(>K:ROTOR_BRAKE)"
+        if (trimmed.Equals("(>K:ROTOR_BRAKE)", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return false;
+    }
+
+    private bool ExecuteLinkDefinitions(VariableLink link, object targetValue, object currentValue)
+    {
+        var actions = BuildLinkActions(link, targetValue, currentValue);
+        if (actions.Count == 0) return false;
+        DispatchActions(actions);
+        return true;
     }
 
     private void OnVerifyTick(VariableLink link, object targetValue, long generation, int retriesRemaining)

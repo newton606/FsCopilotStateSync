@@ -23,10 +23,17 @@ public sealed class GsxSyncService : IDisposable
     private readonly Dictionary<GsxService, GsxServiceState> _localServiceStates = new();
     private readonly Dictionary<string, double> _localControlVars = new(StringComparer.Ordinal);
     private readonly Dictionary<string, double> _savedGuardValues = new(StringComparer.Ordinal);
+    private readonly Dictionary<GsxService, DateTimeOffset> _lastReconcileTriggerUtc = new();
     private readonly Queue<Action> _slaveCommandQueue = new();
 
     private bool _localCouatlStarted;
     private bool _localMenuOpen;
+    private int _localJetway;
+    private int _localStairs;
+    private bool _localGpuConnected;
+    private bool _localFuelHoseConnected;
+    private int _localPushbackStatus;
+    private GsxStateSnapshotPacket? _lastMasterStateSnapshot;
     private int _localMajor;
     private int _localMinor;
     private int _localBuild;
@@ -37,6 +44,8 @@ public sealed class GsxSyncService : IDisposable
     private string? _lastAction;
     private DateTimeOffset _lastMasterMenuChoiceUtc = DateTimeOffset.MinValue;
     private readonly SerialDisposable _queueTimer = new();
+    private readonly Subject<Unit> _localCapabilitiesDirty = new();
+    private readonly Subject<Unit> _stateSnapshotDirty = new();
 
     public IObservable<GsxStatus> Status => _status.AsObservable();
     public GsxStatus CurrentStatus => _status.Value;
@@ -63,8 +72,38 @@ public sealed class GsxSyncService : IDisposable
         _net.RegisterPacket<GsxServiceCommand, GsxServiceCommand.Codec>();
         _net.RegisterPacket<GsxMenuChoicePacket, GsxMenuChoicePacket.Codec>();
         _net.RegisterPacket<GsxControlVarPacket, GsxControlVarPacket.Codec>();
+        _net.RegisterPacket<GsxStateSnapshotPacket, GsxStateSnapshotPacket.Codec>();
 
         _d.Add(_queueTimer);
+
+        var capStream = _options.CapabilitiesDebounce > TimeSpan.Zero
+            ? _localCapabilitiesDirty.Throttle(_options.CapabilitiesDebounce, _options.Scheduler)
+            : _localCapabilitiesDirty.AsObservable();
+
+        _d.Add(capStream.Subscribe(_ =>
+        {
+            BroadcastCapabilities();
+            UpdateActivationAndGuards();
+        }));
+
+        var snapStream = _options.StateSnapshotDebounce > TimeSpan.Zero
+            ? _stateSnapshotDirty.Throttle(_options.StateSnapshotDebounce, _options.Scheduler)
+            : _stateSnapshotDirty.AsObservable();
+
+        _d.Add(snapStream.Subscribe(_ =>
+        {
+            if (IsHostSyncActive()) BroadcastStateSnapshot();
+            PublishStatus();
+        }));
+
+        if (_options.StateReconcileInterval > TimeSpan.Zero)
+        {
+            _d.Add(Observable.Interval(_options.StateReconcileInterval, _options.Scheduler)
+                .Subscribe(_ =>
+                {
+                    if (IsHostSyncActive()) BroadcastStateSnapshot();
+                }));
+        }
 
         // 1. Watch local GSX presence & version
         WatchLocalDouble(GsxVars.CouatlStarted, v =>
@@ -79,9 +118,8 @@ public sealed class GsxSyncService : IDisposable
 
             if (changed)
             {
-                Log.Information("[GSX] Local Couatl status changed: {Started}", started);
-                BroadcastCapabilities();
-                UpdateActivationAndGuards();
+                Log.Debug("[GSX] Local Couatl status changed: {Started}", started);
+                _localCapabilitiesDirty.OnNext(Unit.Default);
             }
         });
 
@@ -103,12 +141,19 @@ public sealed class GsxSyncService : IDisposable
             });
         }
 
-        // 3. Watch GSX service state telemetry (Host emits transitions; Slave checks before triggering)
+        // 3. Watch GSX service state telemetry (Host emits transitions & snapshots; Slave reconciles state)
         foreach (var svc in GsxVars.Services)
         {
             var def = svc;
             WatchLocalDouble(def.StateLVar, v => OnLocalServiceStateChanged(def, (GsxServiceState)(int)Math.Round(v)));
         }
+
+        // 3b. Watch GSX ground equipment & pushback status telemetry for state verification/reconciliation
+        WatchLocalDouble(GsxVars.JetwayState, v => OnLocalEquipmentChanged(jetway: (int)Math.Round(v)));
+        WatchLocalDouble(GsxVars.StairsState, v => OnLocalEquipmentChanged(stairs: (int)Math.Round(v)));
+        WatchLocalDouble(GsxVars.GpuConnected, v => OnLocalEquipmentChanged(gpuConnected: v >= 0.5));
+        WatchLocalDouble(GsxVars.FuelHoseConnected, v => OnLocalEquipmentChanged(fuelHoseConnected: v >= 0.5));
+        WatchLocalDouble(GsxVars.PushbackStatus, v => OnLocalEquipmentChanged(pushbackStatus: (int)Math.Round(v)));
 
         // 4. Watch GSX menu open state & menu choice (0..9; -1 is Couatl reset)
         WatchLocalDouble(GsxVars.MenuOpen, v => { lock (_gate) _localMenuOpen = v >= 0.5; });
@@ -130,12 +175,17 @@ public sealed class GsxSyncService : IDisposable
         _d.Add(_net.Stream<GsxServiceCommand>().Subscribe(OnRemoteServiceCommand));
         _d.Add(_net.Stream<GsxMenuChoicePacket>().Subscribe(OnRemoteMenuChoice));
         _d.Add(_net.Stream<GsxControlVarPacket>().Subscribe(OnRemoteControlVar));
+        _d.Add(_net.Stream<GsxStateSnapshotPacket>().Subscribe(OnRemoteStateSnapshot));
     }
 
     public void Dispose()
     {
         RestoreSlaveGuards();
         _d.Dispose();
+        _localCapabilitiesDirty.OnCompleted();
+        _localCapabilitiesDirty.Dispose();
+        _stateSnapshotDirty.OnCompleted();
+        _stateSnapshotDirty.Dispose();
         _status.OnCompleted();
         _status.Dispose();
     }
@@ -162,7 +212,10 @@ public sealed class GsxSyncService : IDisposable
         UpdateActivationAndGuards();
 
         if (becameActive && _masterSwitch.IsMaster)
+        {
             SendControlVarsSnapshot();
+            BroadcastStateSnapshot();
+        }
     }
 
     /// <summary>
@@ -230,10 +283,7 @@ public sealed class GsxSyncService : IDisposable
         }
 
         if (changed)
-        {
-            BroadcastCapabilities();
-            UpdateActivationAndGuards();
-        }
+            _localCapabilitiesDirty.OnNext(Unit.Default);
     }
 
     private void OnPeersChanged(ICollection<Peer> peers)
@@ -309,40 +359,76 @@ public sealed class GsxSyncService : IDisposable
 
         UpdateActivationAndGuards();
 
-        // When GSX sync becomes active, Master pushes current safe control vars (gate, pax, etc.)
+        // When GSX sync becomes active, Master pushes current safe control vars & full GSX state snapshot
         if (becameActive && _masterSwitch.IsMaster)
+        {
             SendControlVarsSnapshot();
+            BroadcastStateSnapshot();
+        }
+    }
+
+    private void OnLocalEquipmentChanged(
+        int? jetway = null,
+        int? stairs = null,
+        bool? gpuConnected = null,
+        bool? fuelHoseConnected = null,
+        int? pushbackStatus = null)
+    {
+        var changed = false;
+        lock (_gate)
+        {
+            if (jetway.HasValue && _localJetway != jetway.Value) { _localJetway = jetway.Value; changed = true; }
+            if (stairs.HasValue && _localStairs != stairs.Value) { _localStairs = stairs.Value; changed = true; }
+            if (gpuConnected.HasValue && _localGpuConnected != gpuConnected.Value) { _localGpuConnected = gpuConnected.Value; changed = true; }
+            if (fuelHoseConnected.HasValue && _localFuelHoseConnected != fuelHoseConnected.Value) { _localFuelHoseConnected = fuelHoseConnected.Value; changed = true; }
+            if (pushbackStatus.HasValue && _localPushbackStatus != pushbackStatus.Value) { _localPushbackStatus = pushbackStatus.Value; changed = true; }
+        }
+
+        if (changed)
+            _stateSnapshotDirty.OnNext(Unit.Default);
     }
 
     private void OnLocalServiceStateChanged(GsxServiceDefinition def, GsxServiceState newState)
     {
         GsxServiceState prevState;
         bool shouldEmit;
+        bool stateChanged;
 
         lock (_gate)
         {
             var hadPrev = _localServiceStates.TryGetValue(def.Service, out prevState);
+            stateChanged = !hadPrev || prevState != newState;
             _localServiceStates[def.Service] = newState;
 
             var withinMenuWindow = _options.TimeProvider.GetUtcNow() - _lastMasterMenuChoiceUtc
                                    <= _options.MenuToServiceCorrelationWindow;
 
             // Emit when Master initiates a service (genuine state transition into Requested or Performing)
+            // OR disconnects toggleable ground equipment (Jetways / Stairs / GPU: Performing/Completed -> Callable)
             // without a menu choice having already just forwarded the exact same user click.
             var startedTransition = hadPrev && (
                 (newState == GsxServiceState.Requested && prevState != GsxServiceState.Requested && prevState != GsxServiceState.Performing) ||
                 (newState == GsxServiceState.Performing && prevState is GsxServiceState.Callable or GsxServiceState.Completed));
 
+            var disconnectedToggleTransition = hadPrev && def.IsToggleEquipment &&
+                newState == GsxServiceState.Callable &&
+                prevState is GsxServiceState.Performing or GsxServiceState.Completed;
+
             shouldEmit = _masterSwitch.IsMaster
                          && ComputeIsActiveLocked()
-                         && startedTransition
+                         && (startedTransition || disconnectedToggleTransition)
                          && !withinMenuWindow;
         }
+
+        if (stateChanged)
+            _stateSnapshotDirty.OnNext(Unit.Default);
 
         if (!shouldEmit) return;
 
         Log.Debug("[GSX] Host service transition {Service}: {Prev} -> {New}", def.Service, prevState, newState);
-        lock (_gate) _lastAction = $"Host started GSX {def.Service}";
+        lock (_gate) _lastAction = newState == GsxServiceState.Callable
+            ? $"Host disconnected GSX {def.Service}"
+            : $"Host started GSX {def.Service}";
         _net.SendAll(new GsxServiceCommand(def.Service, newState), unreliable: false);
         PublishStatus();
     }
@@ -397,15 +483,28 @@ public sealed class GsxSyncService : IDisposable
             return;
         }
 
-        // State-check-before-trigger: skip if Slave's GSX is already requested/performing this service
+        // State-check-before-trigger:
+        //   - For start/request: skip if Slave is already Requested or Performing this service.
+        //   - For toggle disconnect (TargetState == Callable): only trigger if Slave is currently connected/active!
         lock (_gate)
         {
-            if (_localServiceStates.TryGetValue(cmd.Service, out var localState) &&
-                localState is GsxServiceState.Requested or GsxServiceState.Performing)
+            _localServiceStates.TryGetValue(cmd.Service, out var localState);
+            if (cmd.TargetState == GsxServiceState.Callable && def.IsToggleEquipment)
+            {
+                var slaveConnected = IsLocalEquipmentConnectedLocked(def, localState);
+                if (!slaveConnected)
+                {
+                    Log.Debug("[GSX] Slave {Service} already disconnected; skipping toggle", cmd.Service);
+                    return;
+                }
+            }
+            else if (localState is GsxServiceState.Requested or GsxServiceState.Performing)
             {
                 Log.Debug("[GSX] Slave already in state {State} for {Service}; skipping trigger", localState, cmd.Service);
                 return;
             }
+
+            _lastReconcileTriggerUtc[cmd.Service] = _options.TimeProvider.GetUtcNow();
         }
 
         if (def.MainMenuChoice is not { } menuSlot)
@@ -414,8 +513,102 @@ public sealed class GsxSyncService : IDisposable
             return;
         }
 
-        EnqueueSlaveMenuAction(menuSlot, $"Synced GSX {cmd.Service}", isSubmenuEligible: false);
+        var actionLabel = cmd.TargetState == GsxServiceState.Callable
+            ? $"Disconnected GSX {cmd.Service}"
+            : $"Synced GSX {cmd.Service}";
+        EnqueueSlaveMenuAction(menuSlot, actionLabel, isSubmenuEligible: false);
     }
+
+    private void BroadcastStateSnapshot()
+    {
+        GsxStateSnapshotPacket snapshot;
+        lock (_gate)
+        {
+            if (!_masterSwitch.IsMaster || !ComputeIsActiveLocked()) return;
+            var entries = GsxVars.Services
+                .Select(s => new GsxServiceStateEntry(
+                    s.Service,
+                    _localServiceStates.TryGetValue(s.Service, out var st) ? st : GsxServiceState.Unknown))
+                .ToArray();
+
+            snapshot = new(entries, _localJetway, _localStairs, _localGpuConnected, _localFuelHoseConnected, _localPushbackStatus);
+        }
+
+        _net.SendAll(snapshot, unreliable: false);
+    }
+
+    private void OnRemoteStateSnapshot(GsxStateSnapshotPacket snapshot)
+    {
+        if (!IsSlaveSyncActive()) return;
+
+        var actionsToQueue = new List<(int Slot, string Label)>();
+        var now = _options.TimeProvider.GetUtcNow();
+
+        lock (_gate)
+        {
+            _lastMasterStateSnapshot = snapshot;
+
+            foreach (var entry in snapshot.Services)
+            {
+                if (!GsxVars.ServiceById.TryGetValue(entry.Service, out var def)) continue;
+                if (def.MainMenuChoice is not { } slot) continue;
+                if (def.IsPushback && !_options.AllowSlavePushback) continue;
+
+                _localServiceStates.TryGetValue(entry.Service, out var localState);
+                if (localState is GsxServiceState.Unknown or GsxServiceState.NotAvailable or GsxServiceState.Bypassed)
+                    continue;
+
+                if (_lastReconcileTriggerUtc.TryGetValue(entry.Service, out var lastTrig) &&
+                    now - lastTrig < _options.ReconcileTriggerCooldown)
+                {
+                    continue;
+                }
+
+                // Case 1: Master has service active (Requested/Performing) or toggle equipment connected,
+                //         while Slave is idle/Callable -> start/connect on Slave (covers late join & missed triggers!)
+                var masterActive = entry.State is GsxServiceState.Requested or GsxServiceState.Performing ||
+                                   (def.IsToggleEquipment && IsRemoteEquipmentConnected(def, snapshot, entry.State));
+                var slaveActive = localState is GsxServiceState.Requested or GsxServiceState.Performing ||
+                                  (def.IsToggleEquipment && IsLocalEquipmentConnectedLocked(def, localState));
+
+                if (masterActive && !slaveActive && localState == GsxServiceState.Callable)
+                {
+                    _lastReconcileTriggerUtc[entry.Service] = now;
+                    actionsToQueue.Add((slot, $"Reconciled GSX {entry.Service}"));
+                }
+                // Case 2: Master disconnected toggle equipment (Jetway/Stairs/GPU) while Slave is still connected -> disconnect!
+                else if (def.IsToggleEquipment && !masterActive && entry.State == GsxServiceState.Callable && slaveActive)
+                {
+                    _lastReconcileTriggerUtc[entry.Service] = now;
+                    actionsToQueue.Add((slot, $"Reconciled GSX {entry.Service} disconnect"));
+                }
+            }
+        }
+
+        foreach (var (slot, label) in actionsToQueue)
+        {
+            Log.Information("[GSX] State reconciliation queuing menu #{Slot}: {Label}", slot + 1, label);
+            EnqueueSlaveMenuAction(slot, label, isSubmenuEligible: false);
+        }
+
+        PublishStatus();
+    }
+
+    private bool IsLocalEquipmentConnectedLocked(GsxServiceDefinition def, GsxServiceState localState) => def.Service switch
+    {
+        GsxService.Jetways => _localJetway == 5 || localState is GsxServiceState.Requested or GsxServiceState.Performing,
+        GsxService.Stairs => _localStairs == 5 || localState is GsxServiceState.Requested or GsxServiceState.Performing,
+        GsxService.Gpu => _localGpuConnected || localState is GsxServiceState.Requested or GsxServiceState.Performing,
+        _ => localState is GsxServiceState.Requested or GsxServiceState.Performing
+    };
+
+    private static bool IsRemoteEquipmentConnected(GsxServiceDefinition def, GsxStateSnapshotPacket snap, GsxServiceState state) => def.Service switch
+    {
+        GsxService.Jetways => snap.Jetway == 5 || state is GsxServiceState.Requested or GsxServiceState.Performing,
+        GsxService.Stairs => snap.Stairs == 5 || state is GsxServiceState.Requested or GsxServiceState.Performing,
+        GsxService.Gpu => snap.GpuConnected || state is GsxServiceState.Requested or GsxServiceState.Performing,
+        _ => state is GsxServiceState.Requested or GsxServiceState.Performing
+    };
 
     private void OnRemoteMenuChoice(GsxMenuChoicePacket pkt)
     {
@@ -443,6 +636,18 @@ public sealed class GsxSyncService : IDisposable
         var label = string.IsNullOrWhiteSpace(pkt.ItemLabel)
             ? $"Synced GSX menu #{pkt.Choice + 1}"
             : $"Synced GSX: {pkt.ItemLabel}";
+
+        // Record reconcile cooldown for any service mapped to this main-menu slot so a fast
+        // Host GsxStateSnapshot doesn't double-trigger while Slave's Couatl is still starting it.
+        lock (_gate)
+        {
+            if (!_localMenuOpen)
+            {
+                var matchingSvc = GsxVars.Services.FirstOrDefault(s => s.MainMenuChoice == pkt.Choice);
+                if (matchingSvc is not null)
+                    _lastReconcileTriggerUtc[matchingSvc.Service] = _options.TimeProvider.GetUtcNow();
+            }
+        }
 
         EnqueueSlaveMenuAction(pkt.Choice, label, isSubmenuEligible: true);
     }
@@ -587,14 +792,14 @@ public sealed class GsxSyncService : IDisposable
             _slaveGuardsApplied = true;
         }
 
-        Log.Information("[GSX] Applying Slave conflict guards (disabling local GSX fuel/payload/doors automation)");
+        Log.Information("[GSX] Applying Slave conflict guards (disabling local GSX fuel/payload/doors automation & pushback full-freeze)");
         _sim.Execute($"0 (>{GsxVars.AutomationFuel})");
         _sim.Execute($"0 (>{GsxVars.AutomationPayload})");
         _sim.Execute($"0 (>{GsxVars.AutomationDoors})");
         _sim.Execute($"0 (>{GsxVars.SettingsProgressRefuel})");
-
-        if (!_options.AllowSlavePushback)
-            _sim.Execute($"0 (>{GsxVars.SettingsPushbackFullFreeze})");
+        // Always disable Slave Couatl pushback full-freeze so Master's Physics stream drives aircraft position cleanly
+        // even when visual Slave pushback tug/crews are active.
+        _sim.Execute($"0 (>{GsxVars.SettingsPushbackFullFreeze})");
     }
 
     private void RestoreSlaveGuards()
@@ -672,6 +877,7 @@ public sealed class GsxSyncService : IDisposable
             var accepted = mismatch && _versionMismatchAccepted && string.Equals(_acceptedVersionPair, pair, StringComparison.Ordinal);
             var requiresApproval = mismatch && !accepted;
             var isActive = ComputeIsActiveLocked();
+            var stateDiff = EvaluateStateMismatchLocked();
 
             status = new(
                 _localCouatlStarted,
@@ -682,16 +888,81 @@ public sealed class GsxSyncService : IDisposable
                 mismatch,
                 requiresApproval,
                 accepted,
-                _lastAction);
+                _lastAction,
+                StatesInSync: stateDiff is null,
+                StateMismatchSummary: stateDiff);
         }
 
         _status.OnNext(status);
+    }
+
+    private string? EvaluateStateMismatchLocked()
+    {
+        if (_masterSwitch.IsMaster || !ComputeIsActiveLocked() || _lastMasterStateSnapshot is null)
+            return null;
+
+        var diffs = new List<string>();
+        foreach (var entry in _lastMasterStateSnapshot.Services)
+        {
+            if (!GsxVars.ServiceById.TryGetValue(entry.Service, out var def)) continue;
+            if (def.IsPushback && !_options.AllowSlavePushback) continue;
+            if (!_localServiceStates.TryGetValue(entry.Service, out var localState)) continue;
+            if (entry.State == GsxServiceState.Unknown || localState == GsxServiceState.Unknown) continue;
+
+            var masterActive = entry.State is GsxServiceState.Requested or GsxServiceState.Performing ||
+                               (def.IsToggleEquipment && IsRemoteEquipmentConnected(def, _lastMasterStateSnapshot, entry.State));
+            var slaveActive = localState is GsxServiceState.Requested or GsxServiceState.Performing ||
+                              (def.IsToggleEquipment && IsLocalEquipmentConnectedLocked(def, localState));
+
+            if (masterActive != slaveActive)
+                diffs.Add(entry.Service.ToString());
+        }
+
+        return diffs.Count > 0 ? $"Reconciling {string.Join(", ", diffs)}" : null;
     }
 
     private static string FormatVersion(int major, int minor, int build) =>
         major == 0 && minor == 0 && build == 0 ? string.Empty : $"{major}.{minor}.{build}";
 
     private sealed record PeerGsxInfo(bool HasGsx, int Major, int Minor, int Build);
+
+    internal readonly record struct GsxServiceStateEntry(GsxService Service, GsxServiceState State);
+
+    internal sealed record GsxStateSnapshotPacket(
+        GsxServiceStateEntry[] Services,
+        int Jetway,
+        int Stairs,
+        bool GpuConnected,
+        bool FuelHoseConnected,
+        int PushbackStatus)
+    {
+        public sealed class Codec : IPacketCodec<GsxStateSnapshotPacket>
+        {
+            public void Encode(GsxStateSnapshotPacket p, BinaryWriter bw)
+            {
+                bw.Write(p.Services.Length);
+                foreach (var s in p.Services)
+                {
+                    bw.Write((byte)s.Service);
+                    bw.Write((int)s.State);
+                }
+                bw.Write(p.Jetway);
+                bw.Write(p.Stairs);
+                bw.Write(p.GpuConnected);
+                bw.Write(p.FuelHoseConnected);
+                bw.Write(p.PushbackStatus);
+            }
+
+            public GsxStateSnapshotPacket Decode(BinaryReader br)
+            {
+                var count = br.ReadInt32();
+                var arr = new GsxServiceStateEntry[count];
+                for (var i = 0; i < count; i++)
+                    arr[i] = new((GsxService)br.ReadByte(), (GsxServiceState)br.ReadInt32());
+                return new(arr, br.ReadInt32(), br.ReadInt32(), br.ReadBoolean(), br.ReadBoolean(), br.ReadInt32());
+            }
+        }
+    }
 
     internal sealed record GsxCapabilities(string PeerId, bool HasGsx, int Major, int Minor, int Build, bool RequestReply = false)
     {

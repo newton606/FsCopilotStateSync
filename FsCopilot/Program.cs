@@ -99,11 +99,16 @@ sealed class Program
                             sp.GetRequiredService<MasterSwitch>(),
                             peerId,
                             GsxSyncOptions.Default));
-                        services.AddSingleton<PmdgOptionsManager>();
-                        services.AddSingleton<ISimBriefFetcher, SimBriefFetcher>();
-                        services.AddSingleton<FlightPlanDeployer>();
+                        services.AddSingleton(sp => new GsxProfileSyncService(
+                            sp.GetRequiredService<INetwork>(),
+                            sp.GetRequiredService<MasterSwitch>(),
+                            sp.GetRequiredService<FlightPlanSyncService>(),
+                            peerId));
+                        services.AddSingleton(_ => new PmdgOptionsManager());
+                        services.AddSingleton<ISimBriefFetcher>(_ => new SimBriefFetcher());
+                        services.AddSingleton(sp => new FlightPlanDeployer(sp.GetRequiredService<PmdgOptionsManager>()));
                         services.AddSingleton<FlightPlanSyncService>();
-                        services.AddSingleton<ISceneryScanner, SceneryScanner>();
+                        services.AddSingleton<ISceneryScanner>(_ => new SceneryScanner());
                         services.AddSingleton(sp => new SceneryCheckService(
                             sp.GetRequiredService<INetwork>(),
                             sp.GetRequiredService<FlightPlanSyncService>(),
@@ -113,6 +118,7 @@ sealed class Program
                         services.AddSingleton<IniA350SyncService>();
                         services.AddSingleton<FenixA320SyncService>();
                         services.AddSingleton<FbwDualControlService>();
+                        services.AddSingleton(_ => new UserSettings());
                         services.AddSingleton(sp => new MainViewModel(
                             peerId,
                             name,
@@ -128,7 +134,9 @@ sealed class Program
                             sp.GetRequiredService<FbwDualControlService>(),
                             sp.GetRequiredService<FlightPlanSyncService>(),
                             sp.GetRequiredService<SceneryCheckService>(),
-                            sp.GetRequiredService<Updater>()
+                            sp.GetRequiredService<Updater>(),
+                            sp.GetRequiredService<UserSettings>(),
+                            sp.GetRequiredService<GsxProfileSyncService>()
                         ));
                     }
                     else

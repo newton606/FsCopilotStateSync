@@ -116,9 +116,16 @@ Implemented in `FsCopilot/Simulation/Gsx/GsxModels.cs` and `FsCopilot/Simulation
    - On Slave, all menu triggers run through a **serialized command queue** (`1 (>L:FSDT_GSX_MENU_OPEN)` → `MenuOpenDelay` → `slot (>L:FSDT_GSX_MENU_CHOICE)` → `CommandSpacing`) and always perform a **pre-trigger state check** against Slave's own `L:FSDT_GSX_*_STATE` to prevent double-triggering.
    - **Smart Submenu Check (`L:FSDT_GSX_MENU_OPEN`)**: For menu-choice replays (submenus like operator, gate, or de-ice fluid selection), Slave checks `L:FSDT_GSX_MENU_OPEN` first; if the submenu is already open (`== 1`), Slave sends `choice (>L:FSDT_GSX_MENU_CHOICE)` directly without re-writing `MENU_OPEN=1` (which would close or reset the submenu).
    - Syncs safe Category B writable LVars (`SetGate_*`, `NUMPASSENGERS_TOTAL`, `ENGINE_START_CONFIRMED`, `BYPASS_PIN`, `DEICING_TYPE`, etc.) one-way Host → Slave with pre-apply checks and an initial snapshot upon GSX activation.
-3. **Slave Conflict Guards (Automatic Apply & Restore)**:
-   - On entering active Slave GSX mode, saves and disables Slave's `AUTOMATION_FUEL`, `AUTOMATION_PAYLOAD`, `AUTOMATION_DOORS`, `SETTINGS_PROGRESS_REFUEL`, and (when `AllowSlavePushback == false`, the safe default) `SETTINGS_PUSHBACK_FULLFREEZE`, and suppresses Slave pushback triggers so Master's `Physics` stream remains uncontested.
+3. **Full GSX State Reconciliation & Pushback Sync (`GsxStateSnapshotPacket`)**:
+   - Host broadcasts a full live GSX state snapshot (all 13 service states + `L:FSDT_GSX_JETWAY`, `L:FSDT_GSX_STAIRS`, `L:FSDT_GSX_GPU_CONNECTED`, `L:FSDT_GSX_FUELHOSE_CONNECTED`, `L:FSDT_GSX_PUSHBACK_STATUS`) on join, on change (300 ms debounce), and periodically every 5 s.
+   - Slave reconciles against its live local GSX state: automatically catches up active services/equipment on late join, syncs ground equipment **disconnects** (Jetways / Stairs / GPU transitioning back to `Callable`), and reports live state convergence in the UI.
+   - **Pushback Sync (`AllowSlavePushback = true` by default)**: Syncs GSX pushback triggers, direction submenus, bypass pin, and engine-start confirmation to Slave while keeping `L:FSDT_GSX_SETTINGS_PUSHBACK_FULLFREEZE = 0` on Slave so Couatl renders the tug/crew without fighting Master's `Physics` stream.
+4. **GSX Airport Profile Check & Safe `.ini` Sync (`GsxProfileSyncService`)**:
+   - Scans `%APPDATA%\virtuali\GSX\MSFS\` for departure & arrival airport profiles (`{ICAO}-*.ini` and companion `.py`) whenever a SimBrief OFP is synced and compares SHA-256 hashes between Host and Slave.
+   - When `.ini` profiles differ, Slave gets a one-click **Sync from Host** button that backs up any conflicting local `{ICAO}*.ini` into `_FsCopilot_Backup\`, transfers Host's `.ini` in 16 KB SHA-256-verified chunks, and alerts if companion `.py` scripts differ (Python scripts are never auto-copied/executed for security).
+5. **Slave Conflict Guards (Automatic Apply & Restore)**:
+   - On entering active Slave GSX mode, saves and disables Slave's `AUTOMATION_FUEL`, `AUTOMATION_PAYLOAD`, `AUTOMATION_DOORS`, `SETTINGS_PROGRESS_REFUEL`, and `SETTINGS_PUSHBACK_FULLFREEZE`.
    - Automatically restores Slave's saved GSX automation LVars on disconnect, role handover (`TakeControl`), or disposal.
-4. **UI Visibility (`MainViewModel` / `MainWindow`)**:
-   - Displays live `StateSyncText` + a Slave **Resync** button, alongside `GsxStatusText` (`GSX Sync Active`, version mismatch notice, or partner-missing notice).
+6. **UI Visibility (`MainViewModel` / `MainWindow`)**:
+   - Displays live `StateSyncText` + a Slave **Resync** button, `GsxStatusText` (including live state reconciliation status), `GsxProfileStatusText`, and amber review banners for GSX version or airport profile mismatches.
 

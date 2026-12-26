@@ -10,7 +10,7 @@ using Microsoft.FlightSimulator.SimConnect;
 
 public class SimClient : ISimClient, IDisposable
 {
-    private const string WasmVersion = "1.2";
+    private const string WasmVersionPrefix = "1.2";
 
     private static readonly object DefaultHValue = 1;
 
@@ -32,6 +32,11 @@ public class SimClient : ISimClient, IDisposable
     // private readonly DEF _setDefId;
     private readonly DEF _exeDefId;
     private readonly CommBusChunker _commChunker = new();
+    private readonly Lock _exeQueueGate = new();
+    private readonly Queue<string> _exeQueue = new();
+    private bool _exeDrainScheduled;
+    private DateTimeOffset _lastExeSentUtc = DateTimeOffset.MinValue;
+    private static readonly TimeSpan ExePaceInterval = TimeSpan.FromMilliseconds(25);
 
     public readonly IObservable<bool> WasmReady;
     public readonly IObservable<bool> WasmVersionMismatch;
@@ -73,7 +78,7 @@ public class SimClient : ISimClient, IDisposable
 
         WasmVersionMismatch = wasmVersion
             .Where(v => !string.IsNullOrWhiteSpace(v))
-            .Select(v => !v.Equals(WasmVersion));
+            .Select(v => !IsCompatibleWasmVersion(v));
 
         Observable.Interval(TimeSpan.FromMilliseconds(200))
             .WithLatestFrom(_control, (_, control) => control)
@@ -244,8 +249,64 @@ public class SimClient : ISimClient, IDisposable
     public void Execute(string expression)
     {
         if (string.IsNullOrWhiteSpace(expression)) return;
+
+        // FSC_EXE is a single-slot SimConnect ClientData area (not a FIFO queue).
+        // Dispatch immediately when idle (0ms latency for single cockpit clicks), and pace
+        // rapid bursts (25ms spacing) so back-to-back expressions never overwrite each other
+        // before the WASM gauge processes the previous frame.
+        string? immediate = null;
+        lock (_exeQueueGate)
+        {
+            var now = DateTimeOffset.UtcNow;
+            if (_exeQueue.Count == 0 && !_exeDrainScheduled && now - _lastExeSentUtc >= ExePaceInterval)
+            {
+                _lastExeSentUtc = now;
+                immediate = expression;
+            }
+            else
+            {
+                _exeQueue.Enqueue(expression);
+                if (!_exeDrainScheduled)
+                {
+                    _exeDrainScheduled = true;
+                    var delay = ExePaceInterval - (now - _lastExeSentUtc);
+                    if (delay < TimeSpan.FromMilliseconds(5)) delay = TimeSpan.FromMilliseconds(5);
+                    _ = Task.Delay(delay).ContinueWith(_ => DrainExeQueue());
+                }
+            }
+        }
+
+        if (immediate is not null)
+        {
+            _producer.Post(sim => sim.SetClientData(_exeDefId, _exeDefId, SIMCONNECT_CLIENT_DATA_SET_FLAG.DEFAULT, 0,
+                new StrMsg { Msg = immediate }));
+        }
+    }
+
+    private void DrainExeQueue()
+    {
+        string? next;
+        bool scheduleAnother;
+        lock (_exeQueueGate)
+        {
+            if (_exeQueue.Count == 0)
+            {
+                _exeDrainScheduled = false;
+                return;
+            }
+
+            next = _exeQueue.Dequeue();
+            _lastExeSentUtc = DateTimeOffset.UtcNow;
+            scheduleAnother = _exeQueue.Count > 0;
+            if (!scheduleAnother)
+                _exeDrainScheduled = false;
+        }
+
         _producer.Post(sim => sim.SetClientData(_exeDefId, _exeDefId, SIMCONNECT_CLIENT_DATA_SET_FLAG.DEFAULT, 0,
-            new StrMsg { Msg = expression }));
+            new StrMsg { Msg = next }));
+
+        if (scheduleAnother)
+            _ = Task.Delay(ExePaceInterval).ContinueWith(_ => DrainExeQueue());
     }
 
     public void TransmitAxis(string eventName, int value16k)
@@ -258,11 +319,14 @@ public class SimClient : ISimClient, IDisposable
         });
 
         var clamped = Math.Clamp(value16k, -16383, 16383);
+        // Use HIGHEST_MASKABLE + 1 so our own HIGHEST_MASKABLE consumer does NOT loop back,
+        // while external FBW addons (e.g. Fenix, iniBuilds, FBW) and MSFS flight model all receive it.
+        var transmitPriority = unchecked(SimConnect.SIMCONNECT_GROUP_PRIORITY_HIGHEST_MASKABLE + 1);
         _producer.Post(sim => sim.TransmitClientEvent(
             SimConnect.SIMCONNECT_OBJECT_ID_USER,
             (EVT)eventId,
             unchecked((uint)clamped),
-            (GRP)SimConnect.SIMCONNECT_GROUP_PRIORITY_STANDARD,
+            (GRP)transmitPriority,
             SIMCONNECT_EVENT_FLAG.GROUPID_IS_PRIORITY));
     }
 
@@ -654,6 +718,13 @@ public class SimClient : ISimClient, IDisposable
 
             return () => sub.Dispose();
         }).Replay(1).RefCount());
+
+    private static bool IsCompatibleWasmVersion(string version)
+    {
+        var v = version.Trim();
+        return v.Equals(WasmVersionPrefix, StringComparison.Ordinal) ||
+               v.StartsWith($"{WasmVersionPrefix}.", StringComparison.Ordinal);
+    }
 
     private static string Envelope(string type, Action<Utf8JsonWriter> write)
     {

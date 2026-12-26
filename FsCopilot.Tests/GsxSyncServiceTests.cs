@@ -32,6 +32,7 @@ public class GsxSyncServiceTests
                 MenuOpenDelay = TimeSpan.FromMilliseconds(300),
                 CommandSpacing = TimeSpan.FromMilliseconds(400),
                 MenuToServiceCorrelationWindow = TimeSpan.FromMilliseconds(1500),
+                CapabilitiesDebounce = TimeSpan.Zero,
                 TimeProvider = Time,
                 Scheduler = Scheduler
             };
@@ -330,5 +331,118 @@ public class GsxSyncServiceTests
 
         fx.Scheduler.AdvanceBy(TimeSpan.FromMilliseconds(300));
         Assert.Equal([$"1 (>{GsxVars.MenuOpen})", $"2 (>{GsxVars.MenuChoice})"], fx.SlaveSim.ExecutedExpressions);
+    }
+
+    [Fact]
+    public void StateSnapshotReconciliation_SyncsExistingServicesOnLateJoin_AndSyncsEquipmentDisconnect()
+    {
+        using var fx = new DualGsxFixture(allowSlavePushback: true, startConnected: false);
+
+        // Before Slave joins: Host already has Jetway connected (L:FSDT_GSX_JETWAY=5) and GPU connected (1)
+        fx.MasterSim.EmitVar("L:FSDT_GSX_OPERATEJETWAYS_STATE", (int)GsxServiceState.Completed);
+        fx.MasterSim.EmitVar(GsxVars.JetwayState, 5);
+        fx.MasterSim.EmitVar("L:FSDT_GSX_GPU_STATE", (int)GsxServiceState.Performing);
+        fx.MasterSim.EmitVar(GsxVars.GpuConnected, 1);
+
+        // Slave starts at gate with Jetway and GPU both Callable / disconnected
+        fx.SlaveSim.EmitVar("L:FSDT_GSX_OPERATEJETWAYS_STATE", (int)GsxServiceState.Callable);
+        fx.SlaveSim.EmitVar(GsxVars.JetwayState, 0);
+        fx.SlaveSim.EmitVar("L:FSDT_GSX_GPU_STATE", (int)GsxServiceState.Callable);
+        fx.SlaveSim.EmitVar(GsxVars.GpuConnected, 0);
+
+        fx.EnableGsxOnBoth();
+        fx.SlaveSim.ExecutedExpressions.Clear();
+
+        // Slave joins late -> Master pushes GsxStateSnapshot -> Slave reconciles BOTH Jetways (#5) and GPU (#7)!
+        fx.Bus.ConnectBoth();
+        fx.Scheduler.AdvanceBy(TimeSpan.FromSeconds(2));
+
+        Assert.Contains($"5 (>{GsxVars.MenuChoice})", fx.SlaveSim.ExecutedExpressions);
+        Assert.Contains($"7 (>{GsxVars.MenuChoice})", fx.SlaveSim.ExecutedExpressions);
+        Assert.False(fx.SlaveGsx.CurrentStatus.StatesInSync);
+
+        // Slave's Couatl reflects Jetway=5 & GPU=1 -> now in sync!
+        fx.SlaveSim.EmitVar(GsxVars.JetwayState, 5);
+        fx.SlaveSim.EmitVar("L:FSDT_GSX_OPERATEJETWAYS_STATE", (int)GsxServiceState.Completed);
+        fx.SlaveSim.EmitVar(GsxVars.GpuConnected, 1);
+        fx.SlaveSim.EmitVar("L:FSDT_GSX_GPU_STATE", (int)GsxServiceState.Performing);
+        fx.Scheduler.AdvanceBy(TimeSpan.FromMilliseconds(400));
+        Assert.True(fx.SlaveGsx.CurrentStatus.StatesInSync);
+
+        // Host disconnects GPU (Performing -> Callable, GpuConnected=0) -> Slave triggers GPU toggle to disconnect!
+        fx.Scheduler.AdvanceBy(TimeSpan.FromSeconds(10));
+        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.MasterSim.EmitVar(GsxVars.GpuConnected, 0);
+        fx.MasterSim.EmitVar("L:FSDT_GSX_GPU_STATE", (int)GsxServiceState.Callable);
+        fx.Scheduler.AdvanceBy(TimeSpan.FromMilliseconds(500));
+
+        Assert.Contains($"7 (>{GsxVars.MenuChoice})", fx.SlaveSim.ExecutedExpressions);
+    }
+
+    [Fact]
+    public async Task GsxProfileSync_DetectsAirportProfileMismatch_AndSafelyTransfersIniWithBackup()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"fsc_gsx_prof_{Guid.NewGuid():N}");
+        var hostDir = Path.Combine(tempRoot, "host_gsx");
+        var slaveDir = Path.Combine(tempRoot, "slave_gsx");
+        Directory.CreateDirectory(hostDir);
+        Directory.CreateDirectory(slaveDir);
+
+        try
+        {
+            // Host has EDDS-Aerosoft.ini; Slave has a different older EDDS-old.ini
+            const string hostIniContent = "[general]\n[gate 9]\npushback = 3\npushbacklabels = Nose East|Nose West\n";
+            File.WriteAllText(Path.Combine(hostDir, "EDDS-Aerosoft.ini"), hostIniContent);
+            File.WriteAllText(Path.Combine(slaveDir, "EDDS-old.ini"), "[general]\nold=1\n");
+
+            var bus = new InMemoryNetworkBus(startConnected: false);
+            var masterSim = new FakeSimClient();
+            var slaveSim = new FakeSimClient();
+            using var masterSwitch = new MasterSwitch(masterSim, bus.MasterNet);
+            using var slaveSwitch = new MasterSwitch(slaveSim, bus.SlaveNet);
+            slaveSwitch.Join();
+
+            var plan = new FsCopilot.Simulation.FlightPlan.SharedFlightPlanPacket(
+                "101", "688469", "DLH123", "EDDS", "EDSB", "", "A320", "DCT", 14000, 30, 5000, 60000, 150,
+                "EDDSEDSB", null, null, null);
+            var fetcher = new InlineFetcher(plan);
+            var deployer = new FsCopilot.Simulation.FlightPlan.FlightPlanDeployer(
+                new FsCopilot.Simulation.Pmdg.PmdgOptionsManager([]), Path.Combine(tempRoot, "pln"), []);
+
+            using var masterFp = new FsCopilot.Simulation.FlightPlan.FlightPlanSyncService(masterSim, bus.MasterNet, masterSwitch, fetcher, deployer);
+            using var slaveFp = new FsCopilot.Simulation.FlightPlan.FlightPlanSyncService(slaveSim, bus.SlaveNet, slaveSwitch, fetcher, deployer);
+
+            using var masterProf = new GsxProfileSyncService(bus.MasterNet, masterSwitch, masterFp, "MASTER", hostDir);
+            using var slaveProf = new GsxProfileSyncService(bus.SlaveNet, slaveSwitch, slaveFp, "SLAVE", slaveDir);
+
+            bus.ConnectBoth();
+            await masterFp.FetchAndSyncSimBriefAsync("688469");
+
+            // Mismatch detected on Slave with one-click Sync from Host enabled!
+            Assert.True(slaveProf.CurrentStatus.HasComparison);
+            Assert.False(slaveProf.CurrentStatus.AllMatched);
+            Assert.True(slaveProf.CurrentStatus.RequiresReview);
+            Assert.True(slaveProf.CurrentStatus.CanSyncFromHost);
+
+            // Slave clicks Sync from Host -> Host transfers EDDS-Aerosoft.ini, Slave backs up EDDS-old.ini!
+            slaveProf.SyncProfilesFromHost();
+
+            Assert.True(File.Exists(Path.Combine(slaveDir, "EDDS-Aerosoft.ini")));
+            Assert.Equal(hostIniContent, File.ReadAllText(Path.Combine(slaveDir, "EDDS-Aerosoft.ini")));
+            Assert.False(File.Exists(Path.Combine(slaveDir, "EDDS-old.ini")));
+            Assert.True(File.Exists(Path.Combine(slaveDir, "_FsCopilot_Backup", "EDDS-old.ini")));
+            Assert.True(slaveProf.CurrentStatus.AllMatched);
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot)) Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    private sealed class InlineFetcher(FsCopilot.Simulation.FlightPlan.SharedFlightPlanPacket plan)
+        : FsCopilot.Simulation.FlightPlan.ISimBriefFetcher
+    {
+        public Task<FsCopilot.Simulation.FlightPlan.SharedFlightPlanPacket?> FetchAsync(string userOrPilotId, CancellationToken ct) =>
+            Task.FromResult<FsCopilot.Simulation.FlightPlan.SharedFlightPlanPacket?>(plan);
     }
 }

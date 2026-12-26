@@ -40,6 +40,7 @@ public class MainViewModel : ReactiveObject, IDisposable
     private string _fbwStatusText = string.Empty;
     private string _fbwToggleText = "Enable";
     private string _fbwSeatText = "Seat: CAPT";
+    private string _fbwPriorityText = "Priority PB";
     private bool _fbwEnabled;
     private PilotSeat _fbwSeat = PilotSeat.Captain;
     private string _simBriefUser = string.Empty;
@@ -49,6 +50,10 @@ public class MainViewModel : ReactiveObject, IDisposable
     private bool _sceneryRequiresReview;
     private string _sceneryWarningText = string.Empty;
     private string _sceneryStatusText = string.Empty;
+    private bool _gsxProfileRequiresReview;
+    private bool _gsxProfileCanSync;
+    private string _gsxProfileWarningText = string.Empty;
+    private string _gsxProfileStatusText = string.Empty;
     private ViewErrors _errors = ViewErrors.None;
 
     private string Aircraft
@@ -172,6 +177,18 @@ public class MainViewModel : ReactiveObject, IDisposable
         set => this.RaiseAndSetIfChanged(ref _fbwSeatText, value);
     }
 
+    public string FbwPriorityText
+    {
+        get => _fbwPriorityText;
+        set => this.RaiseAndSetIfChanged(ref _fbwPriorityText, value);
+    }
+
+    public bool FbwEnabled
+    {
+        get => _fbwEnabled;
+        set => this.RaiseAndSetIfChanged(ref _fbwEnabled, value);
+    }
+
     public string SimBriefUser
     {
         get => _simBriefUser;
@@ -214,6 +231,30 @@ public class MainViewModel : ReactiveObject, IDisposable
         set => this.RaiseAndSetIfChanged(ref _sceneryStatusText, value);
     }
 
+    public bool GsxProfileRequiresReview
+    {
+        get => _gsxProfileRequiresReview;
+        set => this.RaiseAndSetIfChanged(ref _gsxProfileRequiresReview, value);
+    }
+
+    public bool GsxProfileCanSync
+    {
+        get => _gsxProfileCanSync;
+        set => this.RaiseAndSetIfChanged(ref _gsxProfileCanSync, value);
+    }
+
+    public string GsxProfileWarningText
+    {
+        get => _gsxProfileWarningText;
+        set => this.RaiseAndSetIfChanged(ref _gsxProfileWarningText, value);
+    }
+
+    public string GsxProfileStatusText
+    {
+        get => _gsxProfileStatusText;
+        set => this.RaiseAndSetIfChanged(ref _gsxProfileStatusText, value);
+    }
+
     public bool ShowResync => Connected && ShowTakeControl;
 
     public string PeerId { get; init; }
@@ -241,9 +282,13 @@ public class MainViewModel : ReactiveObject, IDisposable
     public ReactiveCommand<Unit, Unit> TogglePmdg777OptionsCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleFbwDualInputCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleFbwSeatCommand { get; }
+    public ReactiveCommand<Unit, Unit> ToggleFbwPriorityCommand { get; }
     public ReactiveCommand<Unit, Unit> SyncSimBriefCommand { get; }
     public ReactiveCommand<Unit, Unit> AcceptSceneryDiscrepanciesCommand { get; }
     public ReactiveCommand<Unit, Unit> RecheckSceneryCommand { get; }
+    public ReactiveCommand<Unit, Unit> SyncGsxProfilesCommand { get; }
+    public ReactiveCommand<Unit, Unit> AcceptGsxProfileDifferencesCommand { get; }
+    public ReactiveCommand<Unit, Unit> RecheckGsxProfilesCommand { get; }
 
     public MainViewModel(string peerId,
         string name,
@@ -259,10 +304,14 @@ public class MainViewModel : ReactiveObject, IDisposable
         FbwDualControlService fbwDualControl,
         FlightPlanSyncService flightPlanSync,
         SceneryCheckService sceneryCheck,
-        Updater updater)
+        Updater updater,
+        UserSettings? settings = null,
+        GsxProfileSyncService? gsxProfileSync = null)
     {
         ClientName = name;
         PeerId = peerId;
+        var userSettings = settings ?? new UserSettings();
+        _simBriefUser = userSettings.SimBriefUser;
 
         sim.Aircraft
             .ObserveOn(RxApp.MainThreadScheduler)
@@ -399,9 +448,11 @@ public class MainViewModel : ReactiveObject, IDisposable
                 GsxStatusText = g.IsActive
                     ? g.VersionMismatchAccepted
                         ? $"GSX Sync Active (mismatch accepted: v{g.LocalVersion} vs v{g.RemoteVersion})"
-                        : string.IsNullOrWhiteSpace(g.LastAction)
-                            ? "GSX Sync Active"
-                            : $"GSX Sync Active — {g.LastAction}"
+                        : !string.IsNullOrWhiteSpace(g.StateMismatchSummary)
+                            ? $"GSX Sync Active — {g.StateMismatchSummary}"
+                            : string.IsNullOrWhiteSpace(g.LastAction)
+                                ? "GSX Sync Active (in sync)"
+                                : $"GSX Sync Active — {g.LastAction}"
                     : g.RequiresVersionApproval
                         ? "GSX Sync paused (version mismatch — review below)"
                         : g.LocalAvailable && Connected
@@ -457,11 +508,12 @@ public class MainViewModel : ReactiveObject, IDisposable
             .ObserveOn(RxApp.MainThreadScheduler)
             .Subscribe(f =>
             {
-                _fbwEnabled = f.IsEnabled;
+                FbwEnabled = f.IsEnabled;
                 _fbwSeat = f.LocalSeat;
                 ShowFbwDualInput = f.IsSupportedAircraft || f.IsEnabled;
                 FbwToggleText = f.IsEnabled ? "Disable" : "Enable";
                 FbwSeatText = f.LocalSeat == PilotSeat.Captain ? "Seat: CAPT" : "Seat: F/O";
+                FbwPriorityText = f.LocalPriorityButtonDown ? "Release PB" : "Take Priority";
 
                 if (!f.IsEnabled)
                 {
@@ -479,7 +531,7 @@ public class MainViewModel : ReactiveObject, IDisposable
                 {
                     SidestickPriority.Captain => f.PriorityLatched ? "FBW: PRIORITY LEFT (LATCHED)" : "FBW: PRIORITY LEFT",
                     SidestickPriority.FirstOfficer => f.PriorityLatched ? "FBW: PRIORITY RIGHT (LATCHED)" : "FBW: PRIORITY RIGHT",
-                    _ => "FBW Dual-Input: Active (Summed)"
+                    _ => f.RemoteInputActive ? "FBW Dual-Input: Active (Summed)" : "FBW Dual-Input: Active"
                 };
             })
             .DisposeWith(_d);
@@ -505,6 +557,20 @@ public class MainViewModel : ReactiveObject, IDisposable
                 SceneryStatusText = sc.HasComparison ? sc.Summary : string.Empty;
             })
             .DisposeWith(_d);
+
+        if (gsxProfileSync is not null)
+        {
+            gsxProfileSync.Status
+                .ObserveOn(RxApp.MainThreadScheduler)
+                .Subscribe(gp =>
+                {
+                    GsxProfileRequiresReview = gp.RequiresReview;
+                    GsxProfileCanSync = gp.CanSyncFromHost && !gp.IsSyncing;
+                    GsxProfileWarningText = gp.RequiresReview ? gp.WarningDetails : string.Empty;
+                    GsxProfileStatusText = gp.HasComparison ? gp.Summary : string.Empty;
+                })
+                .DisposeWith(_d);
+        }
 
         JoinCommand = ReactiveCommand.CreateFromTask(async () =>
         {
@@ -566,13 +632,18 @@ public class MainViewModel : ReactiveObject, IDisposable
         ToggleFbwDualInputCommand = ReactiveCommand.Create(() => fbwDualControl.SetEnabled(!_fbwEnabled));
         ToggleFbwSeatCommand = ReactiveCommand.Create(() =>
             fbwDualControl.SetSeat(_fbwSeat == PilotSeat.Captain ? PilotSeat.FirstOfficer : PilotSeat.Captain));
+        ToggleFbwPriorityCommand = ReactiveCommand.Create(fbwDualControl.ToggleLocalPriorityButton);
         SyncSimBriefCommand = ReactiveCommand.CreateFromTask(async ct =>
         {
             if (string.IsNullOrWhiteSpace(SimBriefUser)) return;
+            userSettings.SetSimBriefUser(SimBriefUser);
             await flightPlanSync.FetchAndSyncSimBriefAsync(SimBriefUser, ct);
         });
         AcceptSceneryDiscrepanciesCommand = ReactiveCommand.Create(sceneryCheck.AcceptDiscrepancies);
         RecheckSceneryCommand = ReactiveCommand.Create(sceneryCheck.RecheckScenery);
+        SyncGsxProfilesCommand = ReactiveCommand.Create(() => gsxProfileSync?.SyncProfilesFromHost());
+        AcceptGsxProfileDifferencesCommand = ReactiveCommand.Create(() => gsxProfileSync?.AcceptDifferences());
+        RecheckGsxProfilesCommand = ReactiveCommand.Create(() => gsxProfileSync?.RecheckProfiles());
     }
 
     private void RefreshPmdgOptionsUi(PmdgOptionsStatus status, bool justToggled)

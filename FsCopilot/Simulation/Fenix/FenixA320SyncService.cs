@@ -3,17 +3,17 @@ namespace FsCopilot.Simulation.Fenix;
 using Connection;
 using Network;
 
-public static class FenixA320Vars
+public static partial class FenixA320Vars
 {
-    // Core Fenix A319 / A320 / A321 FCU Managed/Selected & target LVars
-    public const string SpeedManaged = "L:I_FCU_SPEED_MANAGED";
-    public const string HeadingManaged = "L:I_FCU_HEADING_MANAGED";
-    public const string AltitudeManaged = "L:I_FCU_ALTITUDE_MANAGED";
-    public const string FcuSpeed = "L:N_FCU_SPEED";
-    public const string FcuHeading = "L:N_FCU_HEADING";
-    public const string FcuAltitude = "L:N_FCU_ALTITUDE";
-    public const string FcuVs = "L:N_FCU_VS";
-    public const string FcuTrkFpaMode = "L:I_FCU_TRACK_FPA_MODE";
+    // Core Fenix A319 / A320 / A321 (FNX_32X) FCU LVars verified against Cockpit.xml & FNX_32X.yaml
+    public const string SpeedManaged = "L:S_FCU_SPEED";
+    public const string HeadingManaged = "L:S_FCU_HEADING";
+    public const string AltitudeManaged = "L:S_FCU_ALTITUDE";
+    public const string FcuSpeed = "L:E_FCU_SPEED";
+    public const string FcuHeading = "L:E_FCU_HEADING";
+    public const string FcuAltitude = "L:E_FCU_ALTITUDE";
+    public const string FcuVs = "L:E_FCU_VS";
+    public const string FcuTrkFpaMode = "L:S_FCU_HDGVS_TRKFPA";
     public const string FcuAltitudeScale = "L:S_FCU_ALTITUDE_SCALE";
     public const string Ap1Active = "L:I_FCU_AP1";
     public const string Ap2Active = "L:I_FCU_AP2";
@@ -21,68 +21,6 @@ public static class FenixA320Vars
 
     // ECAM SD Page context
     public const string EcamActivePage = "L:N_ECAM_PAGE";
-
-    /// <summary>
-    /// Core functional Fenix A320 family overhead (49VU) &amp; rear-bulkhead (121VU–125VU)
-    /// circuit breaker LVars (0 = pushed/in, 1 = pulled/popped in Fenix conventions).
-    /// Additional breakers can be appended via FenixA320SyncOptions.ExtraCircuitBreakers.
-    /// </summary>
-    public static readonly string[] DefaultCircuitBreakers =
-    [
-        // Flight Controls (ELAC / SEC / FAC / SFCC)
-        "L:S_OH_CB_ELAC1",
-        "L:S_OH_CB_ELAC2",
-        "L:S_OH_CB_SEC1",
-        "L:S_OH_CB_SEC2",
-        "L:S_OH_CB_SEC3",
-        "L:S_OH_CB_FAC1",
-        "L:S_OH_CB_FAC2",
-        "L:S_OH_CB_SFCC1_SLAT",
-        "L:S_OH_CB_SFCC1_FLAP",
-        "L:S_OH_CB_SFCC2_SLAT",
-        "L:S_OH_CB_SFCC2_FLAP",
-        // Autoflight / Navigation (FMGC / FCU / ADIRU / GPWS / TCAS)
-        "L:S_OH_CB_FMGC1",
-        "L:S_OH_CB_FMGC2",
-        "L:S_OH_CB_FCU1",
-        "L:S_OH_CB_FCU2",
-        "L:S_OH_CB_ADIRU1",
-        "L:S_OH_CB_ADIRU2",
-        "L:S_OH_CB_ADIRU3",
-        "L:S_OH_CB_GPWS",
-        "L:S_OH_CB_TCAS",
-        // Gear / Brakes (LGCIU / BSCU)
-        "L:S_OH_CB_LGCIU1",
-        "L:S_OH_CB_LGCIU2",
-        "L:S_OH_CB_BSCU1",
-        "L:S_OH_CB_BSCU2",
-        // Engines / APU / Fuel / Hydraulics / Air Cond
-        "L:S_OH_CB_FADEC1_A",
-        "L:S_OH_CB_FADEC1_B",
-        "L:S_OH_CB_FADEC2_A",
-        "L:S_OH_CB_FADEC2_B",
-        "L:S_OH_CB_APU_ECB",
-        "L:S_OH_CB_FUEL_PUMP_L1",
-        "L:S_OH_CB_FUEL_PUMP_L2",
-        "L:S_OH_CB_FUEL_PUMP_R1",
-        "L:S_OH_CB_FUEL_PUMP_R2",
-        "L:S_OH_CB_HYD_BLUE_PUMP",
-        "L:S_OH_CB_HYD_YELLOW_ELEC",
-        "L:S_OH_CB_PACK1",
-        "L:S_OH_CB_PACK2",
-        "L:S_OH_CB_BLEED1",
-        "L:S_OH_CB_BLEED2",
-        // Comms / Displays / Lighting
-        "L:S_OH_CB_VHF1",
-        "L:S_OH_CB_VHF2",
-        "L:S_OH_CB_EIS_DMC1",
-        "L:S_OH_CB_EIS_DMC2",
-        "L:S_OH_CB_EIS_DMC3",
-        "L:S_OH_CB_SDAC1",
-        "L:S_OH_CB_SDAC2",
-        "L:S_OH_CB_FWC1",
-        "L:S_OH_CB_FWC2"
-    ];
 }
 
 public sealed record FenixA320SyncOptions
@@ -94,7 +32,8 @@ public sealed record FenixA320SyncOptions
          name.Contains("Fenix", StringComparison.OrdinalIgnoreCase)) &&
         (name.Contains("319", StringComparison.OrdinalIgnoreCase) ||
          name.Contains("320", StringComparison.OrdinalIgnoreCase) ||
-         name.Contains("321", StringComparison.OrdinalIgnoreCase));
+         name.Contains("321", StringComparison.OrdinalIgnoreCase) ||
+         name.Contains("32X", StringComparison.OrdinalIgnoreCase));
 
     public TimeSpan FcuDigestDebounce { get; init; } = TimeSpan.FromMilliseconds(200);
     public IReadOnlyList<string> CircuitBreakers { get; init; } = FenixA320Vars.DefaultCircuitBreakers;
@@ -336,7 +275,9 @@ public sealed class FenixA320SyncService : IDisposable
 
         var numVal = desiredPulled ? 1 : 0;
         _breakerEcho.ExpectValue(name, numVal);
-        _sim.Execute($"{numVal} (>{name})");
+        // Write directly via SimConnect SetLVar so pulling/pushing or snapshotting breakers
+        // bypasses the single-slot FSC_EXE buffer and applies instantaneously without loss.
+        _sim.Set(name, "Number", [(double)numVal]);
     }
 
     private void OnPeersChanged(ICollection<Peer> peers)

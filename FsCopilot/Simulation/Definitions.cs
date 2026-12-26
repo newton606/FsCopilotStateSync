@@ -226,8 +226,8 @@ public partial class Definition
     [GeneratedRegex(@"^(?<args>.*?)\s*\(\>\s*(?<name>[^,\)]+)\s*(?:,\s*(?<units>[^\)]+))?\s*\)$", RegexOptions.CultureInvariant)]
     private static partial Regex SetRegex();
     
-    public const int DefaultSharedMaxRetries = 3;
-    public const int DefaultVerifyDelayMs = 200;
+    public const int DefaultSharedMaxRetries = 2;
+    public const int DefaultVerifyDelayMs = 350;
 
     private readonly string? _set;
     public bool Shared { get; init; }
@@ -236,6 +236,7 @@ public partial class Definition
     public string? Skip { get; init; }
     public double Epsilon { get; init; }
     public bool IsStateful { get; init; }
+    public bool UsesDirectLVarWrite { get; init; }
     public bool Verify { get; init; }
     public int MaxRetries { get; init; }
     public int VerifyMs { get; init; }
@@ -262,7 +263,20 @@ public partial class Definition
         _set = set?.Trim();
         Skip = skp?.Trim();
         Epsilon = eps is >= 0 ? eps.Value : StateValueComparer.DefaultEpsilon;
-        Verify = verify ?? (IsStateful && shared);
+        UsesDirectLVarWrite = _set is null && Get.StartsWith("L:", StringComparison.Ordinal);
+
+        // Only auto-enable closed-loop verification by default for direct idempotent writable LVar state writes.
+        // Never auto-retry click/toggle/ROTOR_BRAKE/K-event/JS expressions (which invert or double-press on retry)
+        // or read-only telemetry prefixes (e.g. Fenix L:N_* analog needles, L:I_* indicators, L:B_* config flags).
+        var isReadOnlyTelemetryLVar =
+            Get.StartsWith("L:N_", StringComparison.Ordinal) ||
+            Get.StartsWith("L:I_", StringComparison.Ordinal) ||
+            Get.StartsWith("L:B_", StringComparison.Ordinal);
+
+        var isSafeAutoVerify = IsStateful && shared && !isReadOnlyTelemetryLVar &&
+            (UsesDirectLVarWrite || (_set is not null && _set.StartsWith("(>L:", StringComparison.Ordinal)));
+
+        Verify = verify ?? isSafeAutoVerify;
         MaxRetries = maxRetries is >= 0
             ? maxRetries.Value
             : (Verify ? DefaultSharedMaxRetries : 0);

@@ -19,7 +19,8 @@ public sealed record SharedFlightPlanPacket(
     string CoRouteName,
     string? PmdgRteContent,
     string? PmdgWxContent,
-    string? MsfsPlnContent)
+    string? MsfsPlnContent,
+    string? IniA350FplContent = null)
 {
     public sealed class Codec : IPacketCodec<SharedFlightPlanPacket>
     {
@@ -42,6 +43,7 @@ public sealed record SharedFlightPlanPacket(
             WriteNullable(bw, p.PmdgRteContent);
             WriteNullable(bw, p.PmdgWxContent);
             WriteNullable(bw, p.MsfsPlnContent);
+            WriteNullable(bw, p.IniA350FplContent);
         }
 
         public SharedFlightPlanPacket Decode(BinaryReader br) => new(
@@ -61,7 +63,8 @@ public sealed record SharedFlightPlanPacket(
             CoRouteName: br.ReadString(),
             PmdgRteContent: ReadNullable(br),
             PmdgWxContent: ReadNullable(br),
-            MsfsPlnContent: ReadNullable(br));
+            MsfsPlnContent: ReadNullable(br),
+            IniA350FplContent: ReadNullable(br));
 
         private static void WriteNullable(BinaryWriter bw, string? val)
         {
@@ -86,7 +89,9 @@ public sealed record SharedFlightPlanRequestPacket(string Requester)
 public sealed record FlightPlanDeploymentResult(
     int PmdgFoldersUpdated,
     string? SavedPlnPath,
-    bool LoadedViaSimConnect);
+    bool LoadedViaSimConnect,
+    bool PmdgRteWritten = false,
+    bool IniA350FplWritten = false);
 
 public sealed record FlightPlanSyncStatus(
     bool HasPlan,

@@ -166,8 +166,12 @@ public sealed class FlightPlanSyncService : IDisposable
         var summary = $"{plan.OriginIcao} → {plan.DestinationIcao} | {fl} | CI {plan.CostIndex} | {plan.PassengerCount} PAX | CO RTE {plan.CoRouteName}";
 
         var notes = new List<string>();
-        if (deploy.PmdgFoldersUpdated > 0)
+        if (deploy.PmdgRteWritten && deploy.PmdgFoldersUpdated > 0)
             notes.Add($"Saved {plan.CoRouteName}.rte to PMDG 777 ({deploy.PmdgFoldersUpdated})");
+        else if (deploy.PmdgFoldersUpdated > 0)
+            notes.Add($"Saved {plan.OriginIcao}{plan.DestinationIcao}.wx to PMDG 777 ({deploy.PmdgFoldersUpdated})");
+        if (deploy.IniA350FplWritten)
+            notes.Add($"Saved {plan.CoRouteName}_INA.fpl to iniBuilds A350");
         if (deploy.LoadedViaSimConnect)
             notes.Add("Loaded .pln into MSFS");
         if (!isLocalHost && !string.IsNullOrWhiteSpace(plan.SimBriefUser))
@@ -184,7 +188,7 @@ public sealed class FlightPlanSyncService : IDisposable
             SimBriefUser: plan.SimBriefUser,
             Route: plan.Route,
             CoRouteName: plan.CoRouteName,
-            PmdgRteSaved: deploy.PmdgFoldersUpdated > 0,
+            PmdgRteSaved: deploy.PmdgRteWritten && deploy.PmdgFoldersUpdated > 0,
             MsfsPlnLoaded: deploy.LoadedViaSimConnect,
             Note: noteText));
     }
