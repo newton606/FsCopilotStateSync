@@ -95,6 +95,10 @@
     </ItemGroup>
 
     <ItemGroup>
+        <InternalsVisibleTo Include="FsCopilot.Tests" />
+    </ItemGroup>
+
+    <ItemGroup>
       <Compile Update="Views\UpdateAvailableWindow.axaml.cs">
         <DependentUpon>UpdateAvailableWindow.axaml</DependentUpon>
         <SubType>Code</SubType>

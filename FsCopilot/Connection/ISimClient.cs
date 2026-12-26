@@ -1,0 +1,17 @@
+namespace FsCopilot.Connection;
+
+public interface ISimClient
+{
+    IObservable<string> Aircraft { get; }
+    IObservable<Interact> Interactions { get; }
+
+    IDisposable Register<T>() where T : unmanaged;
+    IObservable<T> Stream<T>() where T : struct;
+    IObservable<object> Stream(string name, string sUnits);
+
+    void Set<T>(T def) where T : unmanaged;
+    void Set(Interact interact);
+    void Set(string name, string? sUnits, object[] values);
+    void SetControl(BehaviorControl value);
+    void Execute(string expression);
+}

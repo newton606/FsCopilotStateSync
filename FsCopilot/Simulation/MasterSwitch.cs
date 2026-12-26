@@ -13,7 +13,7 @@ public class MasterSwitch : IDisposable
     public bool IsMaster => _master.Value;
     public IObservable<bool> Master => _master;
 
-    public MasterSwitch(SimClient sim, INetwork net)
+    public MasterSwitch(ISimClient sim, INetwork net)
     {
         net.RegisterPacket<SetMaster, SetMaster.Codec>();
 

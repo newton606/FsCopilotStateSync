@@ -79,10 +79,10 @@ public class Definitions : IReadOnlyCollection<Definition>
 
         var master = (cfg.Master ?? [])
             .Where(m => !string.IsNullOrWhiteSpace(m.Get))
-            .Select(m => new Definition(false, m.Get, m.Set, m.Skp)).ToArray();
+            .Select(m => new Definition(false, m.Get, m.Set, m.Skp, m.Eps, m.Verify, m.MaxRetries, m.VerifyMs)).ToArray();
         var shared = (cfg.Shared ?? [])
             .Where(m => !string.IsNullOrWhiteSpace(m.Get))
-            .Select(m => new Definition(true, m.Get, m.Set, m.Skp)).ToArray();
+            .Select(m => new Definition(true, m.Get, m.Set, m.Skp, m.Eps, m.Verify, m.MaxRetries, m.VerifyMs)).ToArray();
         var ignore = (cfg.Ignore ?? []).Where(i => !string.IsNullOrWhiteSpace(i)).Select(i => i.Trim()).ToArray();
         node = new(path, (cfg.Include ?? [])
             .Select(i =>
@@ -95,6 +95,9 @@ public class Definitions : IReadOnlyCollection<Definition>
             .ToArray(), master, shared, ignore);
         return true;
     }
+
+    public static Definitions FromLinks(string name, Definition[] links, string[]? ignore = null, DateTime? updatedAt = null) =>
+        new(name, updatedAt ?? DateTime.MinValue, links, ignore ?? []);
 
     public static Definitions Load(string name)
     {
@@ -190,6 +193,14 @@ public class Definitions : IReadOnlyCollection<Definition>
             public string? Set { get; set; }
             [YamlMember(Alias = "skp")]
             public string? Skp { get; set; }
+            [YamlMember(Alias = "eps")]
+            public double? Eps { get; set; }
+            [YamlMember(Alias = "verify")]
+            public bool? Verify { get; set; }
+            [YamlMember(Alias = "max_retries")]
+            public int? MaxRetries { get; set; }
+            [YamlMember(Alias = "verify_ms")]
+            public int? VerifyMs { get; set; }
         }
     }
 
@@ -215,24 +226,47 @@ public partial class Definition
     [GeneratedRegex(@"^(?<args>.*?)\s*\(\>\s*(?<name>[^,\)]+)\s*(?:,\s*(?<units>[^\)]+))?\s*\)$", RegexOptions.CultureInvariant)]
     private static partial Regex SetRegex();
     
+    public const int DefaultSharedMaxRetries = 3;
+    public const int DefaultVerifyDelayMs = 200;
+
     private readonly string? _set;
     public bool Shared { get; init; }
     public string Get { get; init; }
     public string Units { get; init; }
     public string? Skip { get; init; }
+    public double Epsilon { get; init; }
+    public bool IsStateful { get; init; }
+    public bool Verify { get; init; }
+    public int MaxRetries { get; init; }
+    public int VerifyMs { get; init; }
 
-    public Definition(bool shared, string get, string? set, string? skp)
+    public Definition(
+        bool shared,
+        string get,
+        string? set = null,
+        string? skp = null,
+        double? eps = null,
+        bool? verify = null,
+        int? maxRetries = null,
+        int? verifyMs = null)
     {
         Shared = shared;
         var parts = get.Split(',');
         Get = parts[0].Trim();
-        Units = parts.Length > 1 
-            ? parts[1].Trim() 
-            : Get.Length > 0 && (Get[0] == 'K' || Get[0] == 'H')
-                ? string.Empty 
+        IsStateful = Get.Length > 0 && Get[0] != 'H' && Get[0] != 'K';
+        Units = parts.Length > 1
+            ? parts[1].Trim()
+            : !IsStateful
+                ? string.Empty
                 : "Number";
         _set = set?.Trim();
         Skip = skp?.Trim();
+        Epsilon = eps is >= 0 ? eps.Value : StateValueComparer.DefaultEpsilon;
+        Verify = verify ?? (IsStateful && shared);
+        MaxRetries = maxRetries is >= 0
+            ? maxRetries.Value
+            : (Verify ? DefaultSharedMaxRetries : 0);
+        VerifyMs = verifyMs is > 0 ? verifyMs.Value : DefaultVerifyDelayMs;
     }
 
     public string Set(object value, object current)

@@ -72,7 +72,9 @@ sealed class Program
             .UseReactiveUIWithMicrosoftDependencyResolver(
                 services =>
                 {
-                    services.AddSingleton(new SimClient(!isDev ? "FS Copilot" : "FS Copilot DEV"));
+                    var simClient = new SimClient(!isDev ? "FS Copilot" : "FS Copilot DEV");
+                    services.AddSingleton(simClient);
+                    services.AddSingleton<ISimClient>(simClient);
                     services.AddSingleton<SetupViewModel>();
                     services.AddSingleton(new Updater("http://p2p.fscopilot.com:2320"));
                     

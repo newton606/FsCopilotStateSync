@@ -8,7 +8,7 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using Microsoft.FlightSimulator.SimConnect;
 
-public class SimClient : IDisposable
+public class SimClient : ISimClient, IDisposable
 {
     private const string WasmVersion = "1.2";
 
