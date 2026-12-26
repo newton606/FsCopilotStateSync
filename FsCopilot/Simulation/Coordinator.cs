@@ -913,15 +913,16 @@ public class Coordinator : IDisposable
         }
     }
 
-    private class InteractCodec : IPacketCodec<Interact>
+    internal class InteractCodec : IPacketCodec<Interact>
     {
         public void Encode(Interact packet, BinaryWriter bw)
         {
             bw.Write(packet.Instrument);
             bw.Write(packet.Event);
             bw.Write(packet.Id);
-            bw.Write(packet.Value != null);
-            if (packet.Value != null) bw.Write(packet.Value);
+            WriteNullableString(bw, packet.Value);
+            WriteNullableString(bw, packet.Context);
+            WriteNullableString(bw, packet.ExpectedState);
         }
 
         public Interact Decode(BinaryReader br)
@@ -929,10 +930,20 @@ public class Coordinator : IDisposable
             var instrument = br.ReadString();
             var @event = br.ReadString();
             var id = br.ReadString();
-            var hasValue = br.ReadBoolean();
-            var value = hasValue ? br.ReadString() : null;
-            return new(instrument, @event, id, value);
+            var value = ReadNullableString(br);
+            var context = ReadNullableString(br);
+            var expectedState = ReadNullableString(br);
+            return new(instrument, @event, id, value, context, expectedState);
         }
+
+        private static void WriteNullableString(BinaryWriter bw, string? value)
+        {
+            bw.Write(value is not null);
+            if (value is not null) bw.Write(value);
+        }
+
+        private static string? ReadNullableString(BinaryReader br) =>
+            br.ReadBoolean() ? br.ReadString() : null;
     }
 
     delegate void RefAction<T>(ref T value);

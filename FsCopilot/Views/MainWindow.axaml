@@ -243,6 +243,42 @@
             </Border>
 
             <StackPanel Grid.Row="3" Spacing="10">
+                <Border IsVisible="{Binding GsxRequiresApproval}"
+                        Classes="Card Badge Warning">
+                    <DockPanel>
+                        <StackPanel DockPanel.Dock="Right"
+                                    Orientation="Horizontal"
+                                    Spacing="10"
+                                    VerticalAlignment="Center"
+                                    Margin="10,0,0,0">
+                            <Button Classes="Link"
+                                    Foreground="White"
+                                    Content="Recheck"
+                                    Command="{Binding RecheckGsxVersionCommand}" />
+                            <Button Classes="Link"
+                                    Foreground="White"
+                                    FontWeight="Bold"
+                                    Content="Accept Anyway"
+                                    Command="{Binding AcceptGsxVersionMismatchCommand}" />
+                        </StackPanel>
+                        <TextBlock TextWrapping="Wrap"
+                                   Foreground="White"
+                                   Text="{Binding GsxMismatchWarningText}" />
+                    </DockPanel>
+                </Border>
+
+                <Border IsVisible="{Binding ShowPmdg777Options}"
+                        Classes="Card Badge">
+                    <DockPanel>
+                        <Button DockPanel.Dock="Right"
+                                Classes="Link"
+                                Content="{Binding Pmdg777OptionsActionText}"
+                                Command="{Binding TogglePmdg777OptionsCommand}" />
+                        <TextBlock TextWrapping="Wrap"
+                                   Text="{Binding Pmdg777OptionsText}" />
+                    </DockPanel>
+                </Border>
+
                 <Border IsVisible="{Binding Connected}"
                         Classes="Card Badge Info">
                     <DockPanel>
@@ -256,6 +292,8 @@
                                        Text="{Binding StateSyncText}" />
                             <TextBlock IsVisible="{Binding GsxStatusText, Converter={StaticResource NotEmpty}}"
                                        Text="{Binding GsxStatusText}" />
+                            <TextBlock IsVisible="{Binding AvionicsStatusText, Converter={StaticResource NotEmpty}}"
+                                       Text="{Binding AvionicsStatusText}" />
                         </StackPanel>
                     </DockPanel>
                 </Border>

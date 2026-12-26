@@ -1,0 +1,35 @@
+# PMDG 777 — Electronic Checklist (ECL) & Display Select Panel (DSP) Reference Module
+#
+# Notes:
+# 1. Most PMDG 777 ECL items are "closed-loop" (auto-sensed from aircraft switches/systems).
+#    With Phase 1 state-verified sync active on your PMDG 777 profile, those items automatically
+#    turn green on both pilots' ECL screens without needing extra checklist clicks!
+# 2. For CDU screen verification, both pilots should enable PMDG SDK broadcast in 777_Options.ini:
+#      [SDK]
+#      EnableDataBroadcast=1
+#      EnableCDUBroadcast.0=1
+#      EnableCDUBroadcast.1=1
+#      EnableCDUBroadcast.2=1
+# 3. Phase 1 optional per-link tuning parameters supported on any PMDG rotary/switch link:
+#      verify: true       # post-apply readback check
+#      max_retries: 6     # bounded retries for multi-detent rotary knobs
+#      verify_ms: 150     # settle delay before readback check
+#      eps: 0.01          # numeric equality tolerance
+#
+# Uncomment and customize the LVars / custom K:# events below to match your PMDG 777 variant
+# (777-300ER / 777F / 777-200ER) using FS Copilot's `--dev` inspector.
+
+#shared:
+#  # Example: Display Select Panel (DSP) CHKL button & MFD Synoptic Selection
+#  - get: L:switch_225_a          # DSP CHKL pushbutton animation LVar (verify in --dev)
+#    set: "536870912 (>K:#69857)" # THIRD_PARTY_EVENT_ID_MIN (69632) + EVT_DSP_CPT_CHKL_SWITCH
+#    verify: true
+#    max_retries: 2
+#    verify_ms: 150
+#
+#  # Example: Multi-detent EFIS / MCP rotary knob using Phase 1 closed-loop stepping
+#  - get: L:switch_218_a          # EFIS Range selector
+#    set: "value > current ? '16384 (>K:#69850)' : '8192 (>K:#69850)'"
+#    verify: true
+#    max_retries: 8
+#    verify_ms: 120

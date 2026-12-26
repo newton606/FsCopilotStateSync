@@ -31,6 +31,7 @@ public class SimClient : ISimClient, IDisposable
     private readonly DEF _unwatchDefId;
     // private readonly DEF _setDefId;
     private readonly DEF _exeDefId;
+    private readonly CommBusChunker _commChunker = new();
 
     public readonly IObservable<bool> WasmReady;
     public readonly IObservable<bool> WasmVersionMismatch;
@@ -95,7 +96,9 @@ public class SimClient : ISimClient, IDisposable
             .ObserveOn(TaskPoolScheduler.Default)
             .Where(e => (DEF)e.dwDefineID == commBusDefId)
             .Select(e => (StrMsg)e.dwData[0])
-            .Select(msg => msg.Msg)
+            .Select(msg => _commChunker.Receive(msg.Msg))
+            .Where(json => !string.IsNullOrWhiteSpace(json))
+            .Select(json => json!)
             .Do(json => Log.Verbose("[SimConnect] RECV: {json}", json))
             .Select(json => JsonDocument.Parse(json).RootElement)
             .Replay(0).RefCount();
@@ -107,7 +110,13 @@ public class SimClient : ISimClient, IDisposable
 
        Interactions = socketMessages
            .Where(json => json.String("type").Equals("interact"))
-            .Select(json => new Interact(json.String("instrument"), json.String("event"), json.String("id"), json.StringOrNull("value")))
+            .Select(json => new Interact(
+                json.String("instrument"),
+                json.String("event"),
+                json.String("id"),
+                json.StringOrNull("value"),
+                json.StringOrNull("context"),
+                json.StringOrNull("expectedState")))
             .Replay(0).RefCount();
 
        _conflict = Stream("L:YourControlsPanelId", "number")
@@ -208,9 +217,22 @@ public class SimClient : ISimClient, IDisposable
             writer.WriteString("instrument", interact.Instrument);
             writer.WriteString("event", interact.Event);
             writer.WriteString("id", interact.Id);
-            writer.WriteString("value", interact.Value);
+            if (interact.Value is not null) writer.WriteString("value", interact.Value);
+            else writer.WriteNull("value");
+            if (interact.Context is not null) writer.WriteString("context", interact.Context);
+            if (interact.ExpectedState is not null) writer.WriteString("expectedState", interact.ExpectedState);
         });
-        _producer.Post(sim => sim.SetClientData(_commBusDefId, _commBusDefId, SIMCONNECT_CLIENT_DATA_SET_FLAG.DEFAULT, 0, new StrMsg { Msg = msg }));
+        SendCommBusJson(msg);
+    }
+
+    public void SendCommBusJson(string json)
+    {
+        foreach (var frame in _commChunker.Split(json))
+        {
+            var captured = frame;
+            _producer.Post(sim => sim.SetClientData(_commBusDefId, _commBusDefId,
+                SIMCONNECT_CLIENT_DATA_SET_FLAG.DEFAULT, 0, new StrMsg { Msg = captured }));
+        }
     }
 
     public void Execute(string expression)
@@ -379,6 +401,49 @@ public class SimClient : ISimClient, IDisposable
                     SIMCONNECT_PERIOD.NEVER, SIMCONNECT_DATA_REQUEST_FLAG.DEFAULT, 0, 0, 0);
         }).Replay(1).RefCount());
     }
+
+    public IObservable<T> StreamClientData<T>(string areaName) where T : struct =>
+        (IObservable<T>)_streams.GetOrAdd($"ClientData_{areaName}_{typeof(T).FullName}", _ => Observable.Create<T>(observer =>
+        {
+            var defId = (DEF)Interlocked.Increment(ref _defId);
+            var reqId = (REQ)Interlocked.Increment(ref _requestId);
+
+            var sub = _consumer.SimClientData
+                .ObserveOn(TaskPoolScheduler.Default)
+                .Subscribe(e =>
+                {
+                    if ((DEF)e.dwDefineID != defId) return;
+                    if (e.dwData is { Length: > 0 } && e.dwData[0] is T typed)
+                        observer.OnNext(typed);
+                },
+                observer.OnError,
+                observer.OnCompleted);
+
+            var config = _consumer.Configure(sim =>
+            {
+                sim.MapClientDataNameToID(areaName, defId);
+                var size = (uint)Marshal.SizeOf<T>();
+                sim.AddToClientDataDefinition(defId, 0, size, 0, 0);
+                sim.RegisterStruct<SIMCONNECT_RECV_CLIENT_DATA, T>(defId);
+                sim.RequestClientData(
+                    defId, reqId, defId,
+                    SIMCONNECT_CLIENT_DATA_PERIOD.ON_SET,
+                    SIMCONNECT_CLIENT_DATA_REQUEST_FLAG.CHANGED, 0, 0, 0);
+            }, sim =>
+            {
+                sim.RequestClientData(
+                    defId, reqId, defId,
+                    SIMCONNECT_CLIENT_DATA_PERIOD.NEVER,
+                    SIMCONNECT_CLIENT_DATA_REQUEST_FLAG.DEFAULT, 0, 0, 0);
+                sim.ClearClientDataDefinition(defId);
+            });
+
+            return () =>
+            {
+                sub.Dispose();
+                config.Dispose();
+            };
+        }).Replay(1).RefCount());
 
     public IObservable<object> Stream(string name, string sUnits)
     {

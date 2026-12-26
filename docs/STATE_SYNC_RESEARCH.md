@@ -157,3 +157,18 @@ Phase 1 has been implemented and verified with a 15-test automated suite (`FsCop
 5. **Network Schema Compatibility**
    - Three new reliable packets (`StateSnapshotRequest`, `StateSnapshot`, `StateDigest`) are registered on `INetwork`. Because `Codecs.Schema` hashes registered packet contracts, both peers automatically enforce version compatibility at connect time.
 
+---
+
+## Phase 3 Implementation Notes (CommBus Chunking, State-Aware HTML & PMDG 777 CDU/ECL)
+
+1. **Transparent `CommBus` Chunking (`CommBusChunker.cs` + `bus.js`)**
+   - Lifts the 512-byte `StrMsg` ceiling without breaking WASM struct compatibility: payloads ≤ 480 bytes pass through unchanged; larger payloads split into `{"type":"chunk","id","i","n","d"}` frames and reassemble on both JS and C# sides with 5-second stale buffer eviction.
+2. **State-Aware HTML / EFB / Checklist Sync (`events.js`, `hook.js`, `Interact`)**
+   - `events.js` now prefers semantic identifiers (`id`, `data-testid`, `data-id`, `data-key`, `name`) over fragile sibling-index hashes.
+   - Syncs explicit control state (`checked` for checkboxes/radios, `select` for dropdowns, `input` for text/textarea, and post-click `aria-checked`/`aria-pressed`/`aria-selected`/`.checked` state) with **pre-apply state checks** so already-matching toggles are never inverted.
+   - Supports `dom_snapshot_req` / `dom_snapshot` over the chunked `CommBus` to converge HTML EFB/checklist form controls.
+3. **PMDG 777 CDU & ECL Verification (`PmdgCduScreen.cs`, `PmdgAvionicsSyncService.cs`)**
+   - Parses PMDG's exact 1009-byte column-major `PMDG_777X_CDU_0/1/2` SimConnect Client Data Area (`24×14×3 + 1`).
+   - Broadcasts debounced CDU page/content digests from Master → Slave and verifies Slave's CDU & ECL display state live in the UI. See [PMDG_777_SYNC.md](PMDG_777_SYNC.md).
+
+

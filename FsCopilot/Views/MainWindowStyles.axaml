@@ -158,6 +158,10 @@
         <Setter Property="Background" Value="#8ec6ff"></Setter>
     </Style>
 
+    <Style Selector="Border.Warning">
+        <Setter Property="Background" Value="#B45309"></Setter>
+    </Style>
+
     <Style Selector="Separator">
         <Setter Property="Background" Value="Black"></Setter>
         <Setter Property="Margin" Value="10"></Setter>

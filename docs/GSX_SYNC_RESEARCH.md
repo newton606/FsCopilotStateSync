@@ -105,10 +105,11 @@ When running as **Slave** with GSX sync enabled:
 
 Implemented in `FsCopilot/Simulation/Gsx/GsxModels.cs` and `FsCopilot/Simulation/Gsx/GsxSyncService.cs`, wired into `Program.cs`, `MainViewModel.cs`, and `MainWindow.axaml`:
 
-1. **Capability Handshake (`GsxCapabilities` packet)**:
+1. **Capability Handshake (`GsxCapabilities` packet) & Version Mismatch Gate**:
    - Monitors `L:FSDT_GSX_COUATL_STARTED` and `L:FSDT_GSX_VERSION_MAJOR/MINOR/BUILD`.
    - Exchanges capabilities on peer join and whenever local Couatl state changes.
    - Activates GSX sync **strictly** when both local and at least one connected peer report `HasGsx == true`.
+   - **Version Mismatch Safety Gate**: If both peers have GSX but their versions differ, GSX sync pauses (`RequiresVersionApproval = true`) and displays an amber warning banner showing both versions with **Recheck** and **Accept Anyway** buttons so pilots can inspect and explicitly accept potential menu/profile differences before enabling GSX sync. Acceptance resets automatically if peers disconnect or versions change.
 2. **Host → Slave Service & Menu Orchestration**:
    - Watches all 13 `L:FSDT_GSX_*_STATE` LVars on Host; genuine transitions into `Requested (4)` or `Performing (5)` emit `GsxServiceCommand` (handles both menu-triggered and EFB-triggered GSX calls, e.g. Fenix/PMDG/iniBuilds).
    - Watches `L:FSDT_GSX_MENU_CHOICE` (`0..9`) on Host to forward submenu choices (`GsxMenuChoicePacket`), with a `MenuToServiceCorrelationWindow` (1.5 s) so a single menu click does not emit duplicate commands.

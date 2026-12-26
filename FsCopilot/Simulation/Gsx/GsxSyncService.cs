@@ -31,6 +31,8 @@ public sealed class GsxSyncService : IDisposable
     private int _localBuild;
     private bool _slaveGuardsApplied;
     private bool _slaveQueueRunning;
+    private bool _versionMismatchAccepted;
+    private string? _acceptedVersionPair;
     private string? _lastAction;
     private DateTimeOffset _lastMasterMenuChoiceUtc = DateTimeOffset.MinValue;
     private readonly SerialDisposable _queueTimer = new();
@@ -137,6 +139,55 @@ public sealed class GsxSyncService : IDisposable
     }
 
     /// <summary>
+    /// Manually accepts a detected GSX version mismatch and activates GSX sync for the current version pair.
+    /// </summary>
+    public void AcceptVersionMismatch()
+    {
+        bool becameActive;
+        lock (_gate)
+        {
+            var wasActive = ComputeIsActiveLocked();
+            if (HasVersionMismatchLocked(out var pair))
+            {
+                _versionMismatchAccepted = true;
+                _acceptedVersionPair = pair;
+                _lastAction = "Accepted GSX version mismatch";
+            }
+            becameActive = !wasActive && ComputeIsActiveLocked();
+        }
+
+        Log.Warning("[GSX] User accepted GSX version mismatch ({Pair}); enabling GSX sync", _acceptedVersionPair);
+        UpdateActivationAndGuards();
+
+        if (becameActive && _masterSwitch.IsMaster)
+            SendControlVarsSnapshot();
+    }
+
+    /// <summary>
+    /// Revokes acceptance of a GSX version mismatch and keeps GSX sync disabled until versions match.
+    /// </summary>
+    public void DeclineVersionMismatch()
+    {
+        lock (_gate)
+        {
+            _versionMismatchAccepted = false;
+            _acceptedVersionPair = null;
+            _lastAction = "GSX sync disabled due to version mismatch";
+        }
+
+        UpdateActivationAndGuards();
+    }
+
+    /// <summary>
+    /// Re-broadcasts local GSX version/capabilities and requests peers to reply with theirs.
+    /// </summary>
+    public void RecheckVersion()
+    {
+        BroadcastCapabilities(requestReply: true);
+        PublishStatus();
+    }
+
+    /// <summary>
     /// Allows external hooks (e.g. a future JS GSX toolbar hook) to forward a label-verified
     /// menu selection from Host to Slave.
     /// </summary>
@@ -179,7 +230,7 @@ public sealed class GsxSyncService : IDisposable
         if (changed)
         {
             BroadcastCapabilities();
-            PublishStatus();
+            UpdateActivationAndGuards();
         }
     }
 
@@ -199,22 +250,28 @@ public sealed class GsxSyncService : IDisposable
                 _connectedPeerIds.Remove(removed);
                 _remotePeers.Remove(removed);
             }
+
+            if (_connectedPeerIds.Count == 0)
+            {
+                _versionMismatchAccepted = false;
+                _acceptedVersionPair = null;
+            }
         }
 
         if (hasNewPeer)
-            BroadcastCapabilities();
+            BroadcastCapabilities(requestReply: true);
 
         UpdateActivationAndGuards();
     }
 
-    private void BroadcastCapabilities()
+    private void BroadcastCapabilities(bool requestReply = false)
     {
         GsxCapabilities packet;
         bool hasPeers;
         lock (_gate)
         {
             hasPeers = _connectedPeerIds.Count > 0;
-            packet = new(_localPeerId, _localCouatlStarted, _localMajor, _localMinor, _localBuild);
+            packet = new(_localPeerId, _localCouatlStarted, _localMajor, _localMinor, _localBuild, requestReply);
         }
 
         if (!hasPeers) return;
@@ -230,11 +287,23 @@ public sealed class GsxSyncService : IDisposable
         {
             var wasActive = ComputeIsActiveLocked();
             _remotePeers[cap.PeerId] = new(cap.HasGsx, cap.Major, cap.Minor, cap.Build);
+
+            // Reset acceptance if version pair changed
+            if (HasVersionMismatchLocked(out var pair) &&
+                !string.Equals(_acceptedVersionPair, pair, StringComparison.Ordinal))
+            {
+                _versionMismatchAccepted = false;
+                _acceptedVersionPair = null;
+            }
+
             becameActive = !wasActive && ComputeIsActiveLocked();
         }
 
         Log.Information("[GSX] Peer {PeerId} capabilities: HasGsx={HasGsx}, Version={Major}.{Minor}.{Build}",
             cap.PeerId, cap.HasGsx, cap.Major, cap.Minor, cap.Build);
+
+        if (cap.RequestReply)
+            BroadcastCapabilities(requestReply: false);
 
         UpdateActivationAndGuards();
 
@@ -530,11 +599,34 @@ public sealed class GsxSyncService : IDisposable
         }
     }
 
-    private bool ComputeIsActiveLocked() =>
+    private bool ComputeBothHaveGsxLocked() =>
         _options.Enabled &&
         _localCouatlStarted &&
         _connectedPeerIds.Count > 0 &&
         _remotePeers.Values.Any(p => p.HasGsx);
+
+    private bool HasVersionMismatchLocked(out string pairKey)
+    {
+        var localVer = FormatVersion(_localMajor, _localMinor, _localBuild);
+        var gsxRemote = _remotePeers.Values.FirstOrDefault(p => p.HasGsx);
+        var remoteVer = gsxRemote is not null
+            ? FormatVersion(gsxRemote.Major, gsxRemote.Minor, gsxRemote.Build)
+            : string.Empty;
+
+        pairKey = $"{localVer}|{remoteVer}";
+        return ComputeBothHaveGsxLocked() &&
+               !string.IsNullOrEmpty(localVer) &&
+               !string.IsNullOrEmpty(remoteVer) &&
+               !string.Equals(localVer, remoteVer, StringComparison.Ordinal);
+    }
+
+    private bool ComputeIsActiveLocked()
+    {
+        if (!ComputeBothHaveGsxLocked()) return false;
+        if (HasVersionMismatchLocked(out var pair))
+            return _versionMismatchAccepted && string.Equals(_acceptedVersionPair, pair, StringComparison.Ordinal);
+        return true;
+    }
 
     private bool IsHostSyncActive()
     {
@@ -558,11 +650,10 @@ public sealed class GsxSyncService : IDisposable
                 ? FormatVersion(gsxRemote.Major, gsxRemote.Minor, gsxRemote.Build)
                 : string.Empty;
 
+            var mismatch = HasVersionMismatchLocked(out var pair);
+            var accepted = mismatch && _versionMismatchAccepted && string.Equals(_acceptedVersionPair, pair, StringComparison.Ordinal);
+            var requiresApproval = mismatch && !accepted;
             var isActive = ComputeIsActiveLocked();
-            var mismatch = isActive &&
-                           !string.IsNullOrEmpty(localVer) &&
-                           !string.IsNullOrEmpty(remoteVer) &&
-                           !string.Equals(localVer, remoteVer, StringComparison.Ordinal);
 
             status = new(
                 _localCouatlStarted,
@@ -571,6 +662,8 @@ public sealed class GsxSyncService : IDisposable
                 remoteVer,
                 isActive,
                 mismatch,
+                requiresApproval,
+                accepted,
                 _lastAction);
         }
 
@@ -582,7 +675,7 @@ public sealed class GsxSyncService : IDisposable
 
     private sealed record PeerGsxInfo(bool HasGsx, int Major, int Minor, int Build);
 
-    internal sealed record GsxCapabilities(string PeerId, bool HasGsx, int Major, int Minor, int Build)
+    internal sealed record GsxCapabilities(string PeerId, bool HasGsx, int Major, int Minor, int Build, bool RequestReply = false)
     {
         public sealed class Codec : IPacketCodec<GsxCapabilities>
         {
@@ -593,10 +686,11 @@ public sealed class GsxSyncService : IDisposable
                 bw.Write(packet.Major);
                 bw.Write(packet.Minor);
                 bw.Write(packet.Build);
+                bw.Write(packet.RequestReply);
             }
 
             public GsxCapabilities Decode(BinaryReader br) =>
-                new(br.ReadString(), br.ReadBoolean(), br.ReadInt32(), br.ReadInt32(), br.ReadInt32());
+                new(br.ReadString(), br.ReadBoolean(), br.ReadInt32(), br.ReadInt32(), br.ReadInt32(), br.ReadBoolean());
         }
     }
 

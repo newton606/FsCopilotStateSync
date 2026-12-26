@@ -11,6 +11,8 @@ using Serilog;
 using Serilog.Events;
 using Simulation;
 using Simulation.Gsx;
+using Simulation.IniBuilds;
+using Simulation.Pmdg;
 using ViewModels;
 
 sealed class Program
@@ -93,6 +95,9 @@ sealed class Program
                             sp.GetRequiredService<MasterSwitch>(),
                             peerId,
                             GsxSyncOptions.Default));
+                        services.AddSingleton<PmdgOptionsManager>();
+                        services.AddSingleton<PmdgAvionicsSyncService>();
+                        services.AddSingleton<IniA350SyncService>();
                         services.AddSingleton(sp => new MainViewModel(
                             peerId,
                             name,
@@ -101,6 +106,9 @@ sealed class Program
                             sp.GetRequiredService<MasterSwitch>(),
                             sp.GetRequiredService<Coordinator>(),
                             sp.GetRequiredService<GsxSyncService>(),
+                            sp.GetRequiredService<PmdgAvionicsSyncService>(),
+                            sp.GetRequiredService<PmdgOptionsManager>(),
+                            sp.GetRequiredService<IniA350SyncService>(),
                             sp.GetRequiredService<Updater>()
                         ));
                     }

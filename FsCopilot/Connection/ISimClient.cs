@@ -7,6 +7,7 @@ public interface ISimClient
 
     IDisposable Register<T>() where T : unmanaged;
     IObservable<T> Stream<T>() where T : struct;
+    IObservable<T> StreamClientData<T>(string areaName) where T : struct;
     IObservable<object> Stream(string name, string sUnits);
 
     void Set<T>(T def) where T : unmanaged;

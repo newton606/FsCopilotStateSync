@@ -139,7 +139,9 @@ public sealed record GsxStatus(
     string RemoteVersion,
     bool IsActive,
     bool VersionMismatch,
+    bool RequiresVersionApproval,
+    bool VersionMismatchAccepted,
     string? LastAction)
 {
-    public static readonly GsxStatus Initial = new(false, string.Empty, false, string.Empty, false, false, null);
+    public static readonly GsxStatus Initial = new(false, string.Empty, false, string.Empty, false, false, false, false, null);
 }

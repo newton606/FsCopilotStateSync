@@ -109,6 +109,7 @@ internal sealed class FakeSimClient : ISimClient
     private readonly Subject<Interact> _interactions = new();
     private readonly ConcurrentDictionary<string, Subject<object>> _varStreams = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<Type, object> _structStreams = new();
+    private readonly ConcurrentDictionary<string, object> _clientDataStreams = new(StringComparer.Ordinal);
 
     public List<string> ExecutedExpressions { get; } = [];
     public List<(string Name, string? Units, object[] Values)> SetCalls { get; } = [];
@@ -128,6 +129,15 @@ internal sealed class FakeSimClient : ISimClient
 
     public IObservable<T> Stream<T>() where T : struct =>
         (Subject<T>)_structStreams.GetOrAdd(typeof(T), static _ => new Subject<T>());
+
+    public IObservable<T> StreamClientData<T>(string areaName) where T : struct =>
+        (Subject<T>)_clientDataStreams.GetOrAdd($"{areaName}_{typeof(T).FullName}", static _ => new Subject<T>());
+
+    public void EmitClientData<T>(string areaName, T value) where T : struct
+    {
+        var subj = (Subject<T>)_clientDataStreams.GetOrAdd($"{areaName}_{typeof(T).FullName}", static _ => new Subject<T>());
+        subj.OnNext(value);
+    }
 
     public IObservable<object> Stream(string name, string sUnits) =>
         _varStreams.GetOrAdd(name, static _ => new Subject<object>());

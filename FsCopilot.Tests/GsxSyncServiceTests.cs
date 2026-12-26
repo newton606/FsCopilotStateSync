@@ -83,16 +83,47 @@ public class GsxSyncServiceTests
         fx.MasterSim.EmitVar("L:FSDT_GSX_BOARDING_STATE", 4);
         Assert.Empty(fx.SlaveSim.ExecutedExpressions);
 
-        // Now Slave starts Couatl with a different version (3.1.5)
+        // Now Slave starts Couatl with a different version (3.1.5) -> paused pending manual approval!
         fx.SlaveSim.EmitVar(GsxVars.VersionMajor, 3);
         fx.SlaveSim.EmitVar(GsxVars.VersionMinor, 1);
         fx.SlaveSim.EmitVar(GsxVars.VersionBuild, 5);
         fx.SlaveSim.EmitVar(GsxVars.CouatlStarted, 1);
 
-        Assert.True(fx.MasterGsx.CurrentStatus.IsActive);
-        Assert.True(fx.SlaveGsx.CurrentStatus.IsActive);
         Assert.True(fx.MasterGsx.CurrentStatus.VersionMismatch);
         Assert.True(fx.SlaveGsx.CurrentStatus.VersionMismatch);
+        Assert.True(fx.MasterGsx.CurrentStatus.RequiresVersionApproval);
+        Assert.True(fx.SlaveGsx.CurrentStatus.RequiresVersionApproval);
+        Assert.False(fx.MasterGsx.CurrentStatus.IsActive);
+        Assert.False(fx.SlaveGsx.CurrentStatus.IsActive);
+
+        // Boarding trigger while mismatch is NOT accepted -> still blocked!
+        fx.MasterSim.EmitVar("L:FSDT_GSX_BOARDING_STATE", 1);
+        fx.MasterSim.EmitVar("L:FSDT_GSX_BOARDING_STATE", 4);
+        Assert.Empty(fx.SlaveSim.ExecutedExpressions);
+
+        // Both pilots manually accept potential mismatch issues -> GSX sync activates!
+        fx.MasterGsx.AcceptVersionMismatch();
+        fx.SlaveGsx.AcceptVersionMismatch();
+
+        Assert.True(fx.MasterGsx.CurrentStatus.IsActive);
+        Assert.True(fx.SlaveGsx.CurrentStatus.IsActive);
+        Assert.True(fx.MasterGsx.CurrentStatus.VersionMismatchAccepted);
+        Assert.False(fx.MasterGsx.CurrentStatus.RequiresVersionApproval);
+
+        // Decline revokes activation again
+        fx.SlaveGsx.DeclineVersionMismatch();
+        Assert.False(fx.SlaveGsx.CurrentStatus.IsActive);
+        Assert.True(fx.SlaveGsx.CurrentStatus.RequiresVersionApproval);
+
+        // Recheck after Slave updates to matching version 3.2.0 -> activates automatically without warning
+        fx.SlaveSim.EmitVar(GsxVars.VersionMinor, 2);
+        fx.SlaveSim.EmitVar(GsxVars.VersionBuild, 0);
+        fx.MasterGsx.RecheckVersion();
+
+        Assert.False(fx.MasterGsx.CurrentStatus.VersionMismatch);
+        Assert.False(fx.SlaveGsx.CurrentStatus.VersionMismatch);
+        Assert.True(fx.MasterGsx.CurrentStatus.IsActive);
+        Assert.True(fx.SlaveGsx.CurrentStatus.IsActive);
     }
 
     [Fact]
