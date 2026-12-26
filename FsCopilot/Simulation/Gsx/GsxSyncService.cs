@@ -26,6 +26,7 @@ public sealed class GsxSyncService : IDisposable
     private readonly Queue<Action> _slaveCommandQueue = new();
 
     private bool _localCouatlStarted;
+    private bool _localMenuOpen;
     private int _localMajor;
     private int _localMinor;
     private int _localBuild;
@@ -109,7 +110,8 @@ public sealed class GsxSyncService : IDisposable
             WatchLocalDouble(def.StateLVar, v => OnLocalServiceStateChanged(def, (GsxServiceState)(int)Math.Round(v)));
         }
 
-        // 4. Watch GSX menu choice on Host (0..9; -1 is Couatl reset)
+        // 4. Watch GSX menu open state & menu choice (0..9; -1 is Couatl reset)
+        WatchLocalDouble(GsxVars.MenuOpen, v => { lock (_gate) _localMenuOpen = v >= 0.5; });
         WatchLocalDouble(GsxVars.MenuChoice, OnLocalMenuChoice);
 
         // 5. Watch safe writable Category B GSX control LVars
@@ -412,7 +414,7 @@ public sealed class GsxSyncService : IDisposable
             return;
         }
 
-        EnqueueSlaveMenuAction(menuSlot, $"Synced GSX {cmd.Service}");
+        EnqueueSlaveMenuAction(menuSlot, $"Synced GSX {cmd.Service}", isSubmenuEligible: false);
     }
 
     private void OnRemoteMenuChoice(GsxMenuChoicePacket pkt)
@@ -442,7 +444,7 @@ public sealed class GsxSyncService : IDisposable
             ? $"Synced GSX menu #{pkt.Choice + 1}"
             : $"Synced GSX: {pkt.ItemLabel}";
 
-        EnqueueSlaveMenuAction(pkt.Choice, label);
+        EnqueueSlaveMenuAction(pkt.Choice, label, isSubmenuEligible: true);
     }
 
     private void OnRemoteControlVar(GsxControlVarPacket pkt)
@@ -465,12 +467,12 @@ public sealed class GsxSyncService : IDisposable
         _sim.Execute($"{formatted} (>{pkt.Name})");
     }
 
-    private void EnqueueSlaveMenuAction(int choice, string summary)
+    private void EnqueueSlaveMenuAction(int choice, string summary, bool isSubmenuEligible)
     {
         var shouldStart = false;
         lock (_gate)
         {
-            _slaveCommandQueue.Enqueue(() => ExecuteSlaveMenuSelection(choice, summary));
+            _slaveCommandQueue.Enqueue(() => ExecuteSlaveMenuSelection(choice, summary, isSubmenuEligible));
             if (!_slaveQueueRunning)
             {
                 _slaveQueueRunning = true;
@@ -499,11 +501,27 @@ public sealed class GsxSyncService : IDisposable
         next();
     }
 
-    private void ExecuteSlaveMenuSelection(int choice, string summary)
+    private void ExecuteSlaveMenuSelection(int choice, string summary, bool isSubmenuEligible)
     {
         if (!IsSlaveSyncActive())
         {
             ClearSlaveQueue();
+            return;
+        }
+
+        bool menuAlreadyOpen;
+        lock (_gate) menuAlreadyOpen = _localMenuOpen;
+
+        // Smart submenu check: if Slave's GSX menu is already open (e.g. a submenu popped up
+        // for operator/gate/fluid choice), send the choice directly without writing MENU_OPEN=1,
+        // which would otherwise close or reset the active submenu.
+        if (isSubmenuEligible && menuAlreadyOpen)
+        {
+            _sim.Execute($"{choice} (>{GsxVars.MenuChoice})");
+            lock (_gate) _lastAction = summary;
+            PublishStatus();
+
+            _queueTimer.Disposable = _options.Scheduler.Schedule(_options.CommandSpacing, DrainNextSlaveCommand);
             return;
         }
 

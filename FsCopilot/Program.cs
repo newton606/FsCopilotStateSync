@@ -16,6 +16,7 @@ using Simulation.FlightPlan;
 using Simulation.Gsx;
 using Simulation.IniBuilds;
 using Simulation.Pmdg;
+using Simulation.Scenery;
 using ViewModels;
 
 sealed class Program
@@ -102,6 +103,12 @@ sealed class Program
                         services.AddSingleton<ISimBriefFetcher, SimBriefFetcher>();
                         services.AddSingleton<FlightPlanDeployer>();
                         services.AddSingleton<FlightPlanSyncService>();
+                        services.AddSingleton<ISceneryScanner, SceneryScanner>();
+                        services.AddSingleton(sp => new SceneryCheckService(
+                            sp.GetRequiredService<INetwork>(),
+                            sp.GetRequiredService<FlightPlanSyncService>(),
+                            sp.GetRequiredService<ISceneryScanner>(),
+                            peerId));
                         services.AddSingleton<PmdgAvionicsSyncService>();
                         services.AddSingleton<IniA350SyncService>();
                         services.AddSingleton<FenixA320SyncService>();
@@ -120,6 +127,7 @@ sealed class Program
                             sp.GetRequiredService<FenixA320SyncService>(),
                             sp.GetRequiredService<FbwDualControlService>(),
                             sp.GetRequiredService<FlightPlanSyncService>(),
+                            sp.GetRequiredService<SceneryCheckService>(),
                             sp.GetRequiredService<Updater>()
                         ));
                     }

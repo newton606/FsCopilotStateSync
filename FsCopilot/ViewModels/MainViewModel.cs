@@ -15,6 +15,7 @@ using Simulation.FlightPlan;
 using Simulation.Gsx;
 using Simulation.IniBuilds;
 using Simulation.Pmdg;
+using Simulation.Scenery;
 
 public class MainViewModel : ReactiveObject, IDisposable
 {
@@ -45,6 +46,9 @@ public class MainViewModel : ReactiveObject, IDisposable
     private bool _isFetchingOfp;
     private string _flightPlanSummary = string.Empty;
     private string _flightPlanNote = string.Empty;
+    private bool _sceneryRequiresReview;
+    private string _sceneryWarningText = string.Empty;
+    private string _sceneryStatusText = string.Empty;
     private ViewErrors _errors = ViewErrors.None;
 
     private string Aircraft
@@ -192,6 +196,24 @@ public class MainViewModel : ReactiveObject, IDisposable
         set => this.RaiseAndSetIfChanged(ref _flightPlanNote, value);
     }
 
+    public bool SceneryRequiresReview
+    {
+        get => _sceneryRequiresReview;
+        set => this.RaiseAndSetIfChanged(ref _sceneryRequiresReview, value);
+    }
+
+    public string SceneryWarningText
+    {
+        get => _sceneryWarningText;
+        set => this.RaiseAndSetIfChanged(ref _sceneryWarningText, value);
+    }
+
+    public string SceneryStatusText
+    {
+        get => _sceneryStatusText;
+        set => this.RaiseAndSetIfChanged(ref _sceneryStatusText, value);
+    }
+
     public bool ShowResync => Connected && ShowTakeControl;
 
     public string PeerId { get; init; }
@@ -220,6 +242,8 @@ public class MainViewModel : ReactiveObject, IDisposable
     public ReactiveCommand<Unit, Unit> ToggleFbwDualInputCommand { get; }
     public ReactiveCommand<Unit, Unit> ToggleFbwSeatCommand { get; }
     public ReactiveCommand<Unit, Unit> SyncSimBriefCommand { get; }
+    public ReactiveCommand<Unit, Unit> AcceptSceneryDiscrepanciesCommand { get; }
+    public ReactiveCommand<Unit, Unit> RecheckSceneryCommand { get; }
 
     public MainViewModel(string peerId,
         string name,
@@ -234,6 +258,7 @@ public class MainViewModel : ReactiveObject, IDisposable
         FenixA320SyncService fenixSync,
         FbwDualControlService fbwDualControl,
         FlightPlanSyncService flightPlanSync,
+        SceneryCheckService sceneryCheck,
         Updater updater)
     {
         ClientName = name;
@@ -471,6 +496,16 @@ public class MainViewModel : ReactiveObject, IDisposable
             })
             .DisposeWith(_d);
 
+        sceneryCheck.Status
+            .ObserveOn(RxApp.MainThreadScheduler)
+            .Subscribe(sc =>
+            {
+                SceneryRequiresReview = sc.RequiresReview;
+                SceneryWarningText = sc.RequiresReview ? sc.WarningDetails : string.Empty;
+                SceneryStatusText = sc.HasComparison ? sc.Summary : string.Empty;
+            })
+            .DisposeWith(_d);
+
         JoinCommand = ReactiveCommand.CreateFromTask(async () =>
         {
             if (IsBusy) return;
@@ -536,6 +571,8 @@ public class MainViewModel : ReactiveObject, IDisposable
             if (string.IsNullOrWhiteSpace(SimBriefUser)) return;
             await flightPlanSync.FetchAndSyncSimBriefAsync(SimBriefUser, ct);
         });
+        AcceptSceneryDiscrepanciesCommand = ReactiveCommand.Create(sceneryCheck.AcceptDiscrepancies);
+        RecheckSceneryCommand = ReactiveCommand.Create(sceneryCheck.RecheckScenery);
     }
 
     private void RefreshPmdgOptionsUi(PmdgOptionsStatus status, bool justToggled)

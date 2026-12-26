@@ -304,4 +304,31 @@ public class GsxSyncServiceTests
         fx.SlaveSim.EmitVar("L:FSDT_GSX_NUMPASSENGERS_TOTAL", 99);
         Assert.Empty(fx.MasterSim.ExecutedExpressions);
     }
+
+    [Fact]
+    public void SmartSubmenuCheck_SkipsMenuOpenWhenSlaveMenuIsAlreadyOpen()
+    {
+        using var fx = new DualGsxFixture(startConnected: false);
+        fx.EnableGsxOnBoth();
+        fx.Bus.ConnectBoth();
+        fx.SlaveSim.ExecutedExpressions.Clear();
+
+        // Slave already has a GSX submenu open (L:FSDT_GSX_MENU_OPEN == 1)
+        fx.SlaveSim.EmitVar(GsxVars.MenuOpen, 1);
+
+        // Host selects submenu option 1 -> Slave must NOT send MENU_OPEN=1 again (would reset submenu!)
+        fx.MasterSim.EmitVar(GsxVars.MenuChoice, 1);
+        Assert.Equal([$"1 (>{GsxVars.MenuChoice})"], fx.SlaveSim.ExecutedExpressions);
+
+        // Now Slave's menu closes (L:FSDT_GSX_MENU_OPEN == 0) -> next menu choice MUST open menu first!
+        fx.Scheduler.AdvanceBy(TimeSpan.FromMilliseconds(500));
+        fx.SlaveSim.ExecutedExpressions.Clear();
+        fx.SlaveSim.EmitVar(GsxVars.MenuOpen, 0);
+
+        fx.MasterSim.EmitVar(GsxVars.MenuChoice, 2);
+        Assert.Equal([$"1 (>{GsxVars.MenuOpen})"], fx.SlaveSim.ExecutedExpressions);
+
+        fx.Scheduler.AdvanceBy(TimeSpan.FromMilliseconds(300));
+        Assert.Equal([$"1 (>{GsxVars.MenuOpen})", $"2 (>{GsxVars.MenuChoice})"], fx.SlaveSim.ExecutedExpressions);
+    }
 }

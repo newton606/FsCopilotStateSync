@@ -13,7 +13,7 @@ public class Installer
 
     private static readonly string ProfilesPath = Path.Combine(AppContext.BaseDirectory, "Definitions");
 
-    private static readonly IReadOnlyCollection<string> PackagesPaths = new List<string>
+    private static readonly IReadOnlyCollection<string> InstalledPackagesRoots = new List<string>
         {
             // MS Store location
             Path.Combine(
@@ -33,8 +33,14 @@ public class Installer
         .Where(File.Exists)
         .Select(ReadInstalledPackagesPath)
         .Where(path => !string.IsNullOrEmpty(path))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToArray();
+
+    private static readonly IReadOnlyCollection<string> PackagesPaths = InstalledPackagesRoots
         .Select(packagesPath => Path.Combine(packagesPath, "Community"))
         .ToArray();
+
+    public static IReadOnlyList<string> GetInstalledPackagesRoots() => [.. InstalledPackagesRoots];
 
     /// Finds InstalledPackagesPath from UserCfg.opt (MS Store or Steam).
     private static string ReadInstalledPackagesPath(string userCfgPath)

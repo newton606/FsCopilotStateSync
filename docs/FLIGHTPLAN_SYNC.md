@@ -24,3 +24,13 @@
 - All CO ROUTE filenames are strictly sanitized to `[A-Z0-9_-]` before writing to disk (preventing path traversal).
 - Downloaded `.rte`/`.wx`/`.pln` files are capped at 256 KB with a 12-second HTTP timeout.
 - SimConnect `FlightPlanLoad` is intentionally skipped on custom WASM/external-FMC airliners (PMDG, Fenix, iniBuilds A350) so it never interferes with their custom flight management engines.
+
+---
+
+## Departure & Arrival Airport Scenery Addon Check
+
+Whenever an OFP is imported/synced (or when a new peer joins with an active OFP), `SceneryCheckService` + `SceneryScanner` automatically inspect both pilots' installed MSFS `Community`, `Official`, and `StreamedPackages` folders for `content_type: "SCENERY"` addons matching the flight plan's **Departure (`DEP`)**, **Arrival (`ARR`)**, and **Alternate (`ALT`)** ICAO codes:
+
+- **Exact match** (both Default MSFS or same scenery & version): Displays `Scenery: KJFK ✓, EDDF ✓`.
+- **Addon or version mismatch** (e.g., Master has `iniBuilds KJFK (v1.2.0)` and Slave has `Default MSFS`, or different scenery versions): Displays an amber warning banner detailing each airport discrepancy with **Recheck** and **Accept Discrepancies** buttons so both pilots can review and explicitly accept elevation/gate differences before pushback or GSX operations.
+
